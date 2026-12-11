@@ -54,3 +54,22 @@ def test_json_logs_default_to_prod_only() -> None:
 def test_hard_coded_users_are_refused_in_production() -> None:
     with pytest.raises(ValidationError, match="static auth provider"):
         Settings(_env_file=None, environment="prod")  # type: ignore[call-arg]
+
+
+def test_backends_need_their_urls() -> None:
+    with pytest.raises(ValidationError, match="MEMORY__POSTGRES_URL"):
+        Settings(_env_file=None, memory={"checkpointer": "postgres"})  # type: ignore[call-arg]
+    with pytest.raises(ValidationError, match="REDIS__URL"):
+        Settings(_env_file=None, rate_limit={"backend": "redis"})  # type: ignore[call-arg]
+    one_role = {"buckets": {"viewer": {"capacity": 5, "per_minute": 5}}}
+    with pytest.raises(ValidationError, match="missing roles"):
+        Settings(_env_file=None, rate_limit=one_role)  # type: ignore[call-arg]
+
+
+def test_keycloak_urls() -> None:
+    kc = Settings(_env_file=None).auth.keycloak  # type: ignore[call-arg]
+    assert kc.issuer == "http://localhost:8080/realms/helix"
+    assert kc.jwks_url == "http://localhost:8080/realms/helix/protocol/openid-connect/certs"
+    inside = kc.model_copy(update={"internal_url": "http://keycloak:8080"})
+    assert inside.issuer == kc.issuer  # tokens keep the public issuer
+    assert inside.jwks_url.startswith("http://keycloak:8080/")

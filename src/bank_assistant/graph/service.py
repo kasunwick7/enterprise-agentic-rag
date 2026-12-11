@@ -18,7 +18,6 @@ import asyncio
 import re
 import time
 import uuid
-import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import Any, Literal, cast
 
@@ -34,12 +33,15 @@ from bank_assistant.errors import (
     AuthorizationError,
     ConflictError,
     InvalidRequestError,
+    RateLimitExceededError,
 )
 from bank_assistant.graph.builder import AgentGraph
 from bank_assistant.graph.context import AgentContext
 from bank_assistant.graph.events import ActivityEvent, ActivityKind
 from bank_assistant.graph.prompts import PROMPT_VERSION
 from bank_assistant.graph.state import AgentError, AnswerInfo, RetrievalLog
+from bank_assistant.limits.locks import LocalTurnLocks, TurnLocks
+from bank_assistant.limits.ratelimit import Decision, MemoryRateLimiter, RateLimiter
 from bank_assistant.logging_setup import bind_context, clear_context, get_logger
 
 log = get_logger(__name__)
@@ -102,14 +104,16 @@ class ChatService:
         graph: AgentGraph,
         settings: Settings,
         health_checks: Mapping[str, HealthCheck] | None = None,
+        *,
+        turn_locks: TurnLocks | None = None,
+        rate_limiter: RateLimiter | None = None,
     ) -> None:
         self.graph = graph
         self.settings = settings
         self.health_checks = dict(health_checks or {})
-        # One turn at a time per conversation: two concurrent turns on one thread would
-        # interleave their writes to the same checkpoint. Weak values: a lock disappears once
-        # no turn holds it. (In-process; a multi-replica deployment needs a Redis lock.)
-        self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+        # One turn at a time per conversation (limits/locks.py); Redis-backed when scaled out.
+        self.turn_locks: TurnLocks = turn_locks or LocalTurnLocks()
+        self.rate_limiter: RateLimiter = rate_limiter or MemoryRateLimiter()
 
     # --- request checks (also called by the API *before* it starts streaming) ---------------
 
@@ -123,9 +127,23 @@ class ChatService:
             raise AuthorizationError(f"role {principal.role} may not chat")
         return text
 
-    def is_busy(self, principal: Principal, thread_id: str) -> bool:
-        lock = self._locks.get(scoped_thread_id(principal, thread_id))
-        return lock is not None and lock.locked()
+    async def is_busy(self, principal: Principal, thread_id: str) -> bool:
+        return await self.turn_locks.is_held(scoped_thread_id(principal, thread_id))
+
+    async def check_rate(self, principal: Principal, cost: float) -> Decision | None:
+        """Spend ``cost`` from the caller's token bucket, or raise RateLimitExceededError.
+        Returns None when rate limiting is switched off."""
+        limits = self.settings.rate_limit
+        if not limits.enabled:
+            return None
+        bucket = limits.buckets[principal.role.value]
+        decision = await self.rate_limiter.acquire(f"user:{principal.user_id}", bucket, cost)
+        if not decision.allowed:
+            log.info(
+                "rate_limited", user_id=principal.user_id, retry_after_s=decision.retry_after_s
+            )
+            raise RateLimitExceededError(decision.retry_after_s, f"user {principal.user_id}")
+        return decision
 
     def _config(self, principal: Principal, thread_id: str, request_id: str) -> RunnableConfig:
         return {
@@ -156,10 +174,7 @@ class ChatService:
         text = self.validate_turn(principal, thread_id, message)
         request_id = request_id or uuid.uuid4().hex[:16]
         scoped = scoped_thread_id(principal, thread_id)
-        lock = self._locks.setdefault(scoped, asyncio.Lock())
-        if lock.locked():
-            raise ConflictError(f"a turn is already running on thread {thread_id}")
-        async with lock:
+        async with self.turn_locks.hold(scoped):
             config = self._config(principal, thread_id, request_id)
             context = AgentContext(principal=principal, request_id=request_id)
             bind_context(request_id=request_id, user_id=principal.user_id, thread_id=thread_id)
@@ -252,7 +267,7 @@ class ChatService:
     async def delete_thread(self, principal: Principal, thread_id: str) -> None:
         """Forget a conversation: every checkpoint of this user's thread is deleted."""
         scoped = scoped_thread_id(principal, thread_id)
-        if self.is_busy(principal, thread_id):
+        if await self.is_busy(principal, thread_id):
             raise ConflictError(f"thread {thread_id} has a turn in progress")
         checkpointer = self.graph.checkpointer
         if checkpointer is None or isinstance(checkpointer, bool):

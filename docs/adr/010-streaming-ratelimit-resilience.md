@@ -31,6 +31,20 @@ so limits hold across multiple API replicas. An in-memory implementation backs t
 and refill rate are configurable per role. Exceeding the limit returns HTTP 429 with
 `Retry-After`.
 
+**As built (Phase 5):** `limits/ratelimit.py`.
+- **Buckets:** viewer 5 burst / 6 per min, analyst 10 / 12, admin 20 / 30.
+- **Cost:** a chat turn costs 1, reads cost 0.1.
+- **Key:** the user id, so the limit is per user, not per IP.
+- **Lua script:** reads Redis's own `TIME`, so replicas with skewed clocks agree, and sets a
+  TTL so idle buckets disappear.
+- **Responses:** remaining budget in `X-RateLimit-Limit/Remaining`; a refusal is 429 with
+  `Retry-After` (rounded up).
+- **Redis down:** the limiter degrades to per-process buckets for 10 s at a time rather than
+  failing open or closed.
+- **Turn locks:** the same Redis also holds the one-turn-per-conversation locks
+  (`SET NX PX`, token compare-and-delete on release, TTL = turn timeout + 30 s), with the
+  same per-process fallback.
+
 ## Resilience
 **Decision:**
 - A typed exception hierarchy (`AppError` and subclasses), mapped to RFC 9457 problem responses.

@@ -6,6 +6,7 @@ internal details go to the logs, correlated by ``request_id``.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -33,7 +34,8 @@ async def _app_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, AppError)  # noqa: S101 - registered for AppError only
     headers: dict[str, str] = {}
     if isinstance(exc, RateLimitExceededError):
-        headers["Retry-After"] = str(max(1, round(exc.retry_after_s)))
+        # Round *up*: a client that retries exactly on time must find a token waiting.
+        headers["Retry-After"] = str(max(1, math.ceil(exc.retry_after_s)))
     if isinstance(exc, AuthenticationError):
         headers["WWW-Authenticate"] = 'Bearer realm="bank-assistant"'
     level = log.warning if exc.http_status < 500 else log.error

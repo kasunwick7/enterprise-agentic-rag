@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uvicorn
 
+from bank_assistant.aio import UVICORN_LOOP
 from bank_assistant.api.app import create_app
 from bank_assistant.config import get_settings
 from bank_assistant.logging_setup import configure_logging
@@ -19,6 +20,7 @@ def main() -> None:
         log_config=None,  # keep our structlog configuration
         access_log=False,  # RequestContextMiddleware writes structured access logs
         timeout_graceful_shutdown=10,  # let open answer streams finish briefly on shutdown
+        loop=UVICORN_LOOP,  # the Postgres driver needs the selector loop on Windows
     )
 
 

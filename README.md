@@ -5,8 +5,9 @@ orchestration over hybrid RAG in Pinecone, with FastAPI, Streamlit, MCP tools, R
 and LangSmith tracing. LLM providers (Gemini, OpenAI, Anthropic, Ollama) are swappable by
 configuration.
 
-> Status: **Phase 4 — API and UI** (FastAPI with SSE streaming, Streamlit chat with a live agent
-> activity panel) on top of the LangGraph agents, hybrid retrieval and PDF ingestion.
+> Status: **Phase 5 — identity and infrastructure** (Keycloak login and RBAC, per-user rate
+> limits in Redis, conversations in Postgres, all in Docker Compose) on top of the API and UI,
+> the LangGraph agents, hybrid retrieval and PDF ingestion.
 > Design decisions live in [`docs/adr/`](docs/adr/README.md).
 
 ## Quickstart
@@ -63,30 +64,48 @@ See [ADR 005](docs/adr/005-hybrid-retrieval.md) for the design.
 
 ## Run the assistant
 
+Full stack (needs Docker Desktop):
+
 ```bash
+uv run bank-dev-setup                                 # once: random local secrets (git-ignored)
+docker compose -f infra/compose.yaml up -d --wait     # Postgres, Redis, Keycloak
 uv run bank-api     # FastAPI on http://127.0.0.1:8000 (OpenAPI docs at /docs)
 uv run bank-ui      # Streamlit on http://localhost:8501, talks to the API
 ```
 
-Sign in as a demo user (Mei Lin, viewer · Ruwan Silva, analyst · Aisha Khan, admin). Each answer
+Click **Sign in with Helix SSO** and log in on Keycloak as `mei.lin` (viewer), `ruwan.silva`
+(analyst) or `aisha.khan` (admin). The password is `HELIX_DEMO_PASSWORD` in `infra/.env`.
+`noah.perera` can sign in but has no assistant role, so he gets a 403. The Keycloak admin console
+is at http://localhost:8080 (user `admin`, password `KC_BOOTSTRAP_ADMIN_PASSWORD`).
+See [ADR 011](docs/adr/011-local-infrastructure.md).
+
+Without Docker, skip the first two commands: the app falls back to hard-coded demo users,
+SQLite and in-process rate limits.
+
+Each answer
 streams in the chat while the **Agent activity** panel shows the active LangGraph node and each
 node's duration, the supervisor's plan, knowledge-search calls with hits and relevance, memory
 updates, citation checks and response status. Sources are listed under every answer.
 
 API: `POST /v1/chat/stream` (SSE: `activity`, `token`, `final`, `error`), `POST /v1/chat`,
 `GET|DELETE /v1/threads/{id}[/messages]`, `GET /v1/me`, `GET /health/live|ready`. Errors are RFC
-9457 problem documents. Authenticate with `Authorization: Bearer <token>` (dev tokens are in
-`config.py`; Keycloak replaces them in Phase 5).
+9457 problem documents. Authenticate with `Authorization: Bearer <access token>`. Every `/v1` call
+spends from the caller's token bucket (a chat turn 1, reads 0.1); responses carry
+`X-RateLimit-Limit/Remaining`, and a refusal is 429 with `Retry-After`.
 
 ```bash
-curl -N http://127.0.0.1:8000/v1/chat/stream -H "Authorization: Bearer dev-token-ruwan" \
+# dev only: a token by password grant (the helix-dev-cli client), then a streamed turn
+TOKEN=$(curl -s http://localhost:8080/realms/helix/protocol/openid-connect/token \
+  -d grant_type=password -d client_id=helix-dev-cli -d username=ruwan.silva \
+  --data-urlencode "password=$HELIX_DEMO_PASSWORD" | jq -r .access_token)
+curl -N http://127.0.0.1:8000/v1/chat/stream -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" -d '{"message": "INC-2026-0015 action items", "thread_id": "demo"}'
 ```
 
 ## Chat (terminal)
 
 ```bash
-uv run bank-chat --role analyst          # viewer | analyst | admin (dev identities until Phase 5)
+uv run bank-chat --role analyst          # viewer | analyst | admin (runs the graph directly, no login)
 uv run bank-chat --role viewer --quiet   # hide the agent activity feed
 ```
 
@@ -99,8 +118,8 @@ START → begin_turn → supervisor ⇄ retrieval_agent
 
 The supervisor plans once per turn with the `router` model and runs the plan in code, re-planning
 only when evidence is weak. Every node has an error handler, so a failing agent degrades the
-answer (and says so) instead of failing the turn. Conversations persist in
-`data/state/checkpoints.sqlite`. Set `LANGSMITH_TRACING=true` in `.env` to trace every turn.
+answer (and says so) instead of failing the turn. Conversations persist in Postgres (or
+`data/state/checkpoints.sqlite` without Docker). Set `LANGSMITH_TRACING=true` in `.env` to trace every turn.
 See [ADR 004](docs/adr/004-langgraph-supervisor.md) and [ADR 007](docs/adr/007-memory.md).
 
 ## Layout
@@ -118,7 +137,10 @@ src/bank_assistant/
   ingestion/         incremental, crash-safe ingestion pipeline + CLI
   retrieval/         embeddings, BM25, Pinecone adapter, filters, fusion, rerank, hybrid
   evaluation/        retrieval eval (hit@k, recall, MRR, access violations)
-  auth/              principal, roles and the RBAC policy table
+  auth/              principal, RBAC policy, static and Keycloak (JWT/JWKS) providers
+  limits/            token-bucket rate limiter and turn locks (in-process and Redis)
+  aio.py             event-loop choice (selector loop on Windows for psycopg)
+  devtools/          bank-dev-setup: local secrets for the Docker services
   graph/             LangGraph state, supervisor, agents, memory, ChatService, chat CLI
   observability.py   LangSmith tracing setup
   api/               FastAPI app: routes, SSE, auth dependency, problem errors, middleware
@@ -126,6 +148,7 @@ src/bank_assistant/
 evals/               evaluation case sets
 tests/
   unit/              offline, fast (fake chat model)
-  integration/       live provider smoke tests (-m integration)
+  integration/       live tests against LLMs, Pinecone and the Docker services (-m integration)
 docs/adr/            architecture decision records
+infra/               compose.yaml, Keycloak realm, Postgres init
 ```

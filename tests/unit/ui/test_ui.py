@@ -248,6 +248,7 @@ class FakeApi:
         }
 
 
+@pytest.mark.usefixtures("static_app_settings")
 def test_streamlit_app_signs_in_and_answers_with_sources() -> None:
     api = FakeApi()
     at = AppTest.from_file(str(APP), default_timeout=30)

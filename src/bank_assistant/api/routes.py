@@ -12,19 +12,30 @@ SSE stream: ``event: activity | token | final | error``, ``data:`` the event as 
 sequence number. ``final`` is authoritative; tokens are a draft (ADR 009). The server sends
 keep-alive comments every 15 s so proxies do not close an idle stream. If the client
 disconnects, the turn is cancelled.
+
+Every /v1 call spends from the caller's token bucket (a chat turn costs 1, reads 0.1) and
+reports what is left in ``X-RateLimit-Limit`` / ``X-RateLimit-Remaining``; over the limit the
+answer is 429 with ``Retry-After``.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Request, Response
+from fastapi import APIRouter, Depends, Path, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from bank_assistant import __version__
-from bank_assistant.api.deps import ChatRequestDep, PrincipalDep, RequestIdDep, ServiceDep
+from bank_assistant.api.deps import (
+    ChatRequestDep,
+    PrincipalDep,
+    RateLimit,
+    RequestIdDep,
+    ServiceDep,
+)
 from bank_assistant.api.errors import problem_response
 from bank_assistant.api.schemas import (
     THREAD_ID_PATTERN,
@@ -40,6 +51,8 @@ ThreadIdPath = Annotated[str, Path(pattern=THREAD_ID_PATTERN)]
 
 health = APIRouter(tags=["health"])
 v1 = APIRouter(prefix="/v1")
+_chat_limit = [Depends(RateLimit("chat"))]
+_read_limit = [Depends(RateLimit("read"))]
 
 
 @health.get("/health/live", response_model=HealthResponse)
@@ -54,12 +67,17 @@ async def ready(request: Request) -> JSONResponse:
         body = HealthResponse(status="starting", version=__version__)
         return JSONResponse(body.model_dump(), status_code=503)
     checks = await service.health()
+    try:
+        async with asyncio.timeout(3.0):
+            checks["identity_provider"] = await request.app.state.auth.health()
+    except Exception as exc:
+        checks["identity_provider"] = f"error: {type(exc).__name__}"
     ok = all(v == "ok" for v in checks.values())
     body = HealthResponse(status="ok" if ok else "degraded", version=__version__, checks=checks)
     return JSONResponse(body.model_dump(), status_code=200 if ok else 503)
 
 
-@v1.get("/me", response_model=MeResponse, tags=["identity"])
+@v1.get("/me", response_model=MeResponse, tags=["identity"], dependencies=_read_limit)
 async def me(principal: PrincipalDep) -> MeResponse:
     return MeResponse(
         user_id=principal.user_id,
@@ -72,7 +90,12 @@ async def me(principal: PrincipalDep) -> MeResponse:
     )
 
 
-@v1.post("/chat/stream", response_class=EventSourceResponse, tags=["chat"])
+@v1.post(
+    "/chat/stream",
+    response_class=EventSourceResponse,
+    tags=["chat"],
+    dependencies=_chat_limit,
+)
 async def chat_stream(
     body: ChatRequestDep, principal: PrincipalDep, service: ServiceDep, request_id: RequestIdDep
 ) -> AsyncIterator[ServerSentEvent]:
@@ -96,7 +119,7 @@ async def chat_stream(
         )
 
 
-@v1.post("/chat", response_model=FinalEvent, tags=["chat"])
+@v1.post("/chat", response_model=FinalEvent, tags=["chat"], dependencies=_chat_limit)
 async def chat(
     request: Request,
     body: ChatRequestDep,
@@ -123,7 +146,12 @@ async def chat(
     raise ConflictError("turn ended without a result")  # pragma: no cover
 
 
-@v1.get("/threads/{thread_id}/messages", response_model=ThreadMessages, tags=["threads"])
+@v1.get(
+    "/threads/{thread_id}/messages",
+    response_model=ThreadMessages,
+    tags=["threads"],
+    dependencies=_read_limit,
+)
 async def thread_messages(
     thread_id: ThreadIdPath, principal: PrincipalDep, service: ServiceDep
 ) -> ThreadMessages:
@@ -133,7 +161,7 @@ async def thread_messages(
     )
 
 
-@v1.delete("/threads/{thread_id}", status_code=204, tags=["threads"])
+@v1.delete("/threads/{thread_id}", status_code=204, tags=["threads"], dependencies=_read_limit)
 async def delete_thread(
     thread_id: ThreadIdPath, principal: PrincipalDep, service: ServiceDep
 ) -> Response:

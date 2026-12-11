@@ -24,6 +24,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Overwrite
 
+from bank_assistant.aio import ensure_selector_loop
 from bank_assistant.config import MemorySettings
 from bank_assistant.errors import ConfigurationError
 from bank_assistant.graph.events import ActivityKind, emit
@@ -141,4 +142,42 @@ async def open_checkpointer(settings: MemorySettings) -> AsyncIterator[BaseCheck
             log.info("checkpointer_ready", backend="sqlite", path=str(settings.sqlite_path))
             yield saver
     else:
-        raise ConfigurationError("the postgres checkpointer is added with Docker Compose (Phase 5)")
+        async with _postgres_saver(settings, serde) as pg_saver:
+            yield pg_saver
+
+
+@asynccontextmanager
+async def _postgres_saver(
+    settings: MemorySettings, serde: JsonPlusSerializer
+) -> AsyncIterator[BaseCheckpointSaver[Any]]:
+    """Checkpoints in Postgres, shared by every API replica (ADR 007).
+
+    A connection pool rather than one connection: concurrent turns each borrow a connection.
+    ``autocommit`` and ``dict_row`` are what the saver expects; ``prepare_threshold=0`` turns
+    off server-side prepared statements, which break behind PgBouncer-style poolers.
+    """
+    if settings.postgres_url is None:
+        raise ConfigurationError("MEMORY__POSTGRES_URL is not set")
+    ensure_selector_loop("the Postgres checkpointer")
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+
+    pool: AsyncConnectionPool[Any] = AsyncConnectionPool(
+        settings.postgres_url.get_secret_value(),
+        min_size=1,
+        max_size=settings.postgres_pool_size,
+        open=False,
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+    )
+    try:
+        await pool.open(wait=True, timeout=10)
+    except Exception as exc:
+        raise ConfigurationError(f"cannot connect to Postgres: {exc}") from exc
+    try:
+        saver = AsyncPostgresSaver(pool, serde=serde)
+        await saver.setup()  # creates/migrates the checkpoint tables
+        log.info("checkpointer_ready", backend="postgres", pool_size=settings.postgres_pool_size)
+        yield saver
+    finally:
+        await pool.close()

@@ -8,11 +8,11 @@ uv run bank-search --eval
 from __future__ import annotations
 
 import argparse
-import asyncio
 import datetime as dt
 import sys
 from pathlib import Path
 
+from bank_assistant import aio
 from bank_assistant.config import get_settings
 from bank_assistant.errors import AppError
 from bank_assistant.evaluation.retrieval_eval import (
@@ -108,9 +108,9 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(settings.model_copy(update={"log_level": "WARNING"}))
     try:
         if args.eval:
-            asyncio.run(_eval(args.eval))
+            aio.run(_eval(args.eval))
         elif args.query:
-            asyncio.run(_search(args))
+            aio.run(_search(args))
         else:
             parser.error("give a query or --eval")
     except AppError as exc:

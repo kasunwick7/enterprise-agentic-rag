@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -12,7 +11,10 @@ import httpx
 import pytest
 
 from bank_assistant.api.app import create_app
-from bank_assistant.config import Settings
+from bank_assistant.api.deps import require
+from bank_assistant.auth.principal import Permission, Principal, Role
+from bank_assistant.config import BucketSpec, RateLimitSettings, Settings
+from bank_assistant.errors import AuthorizationError
 from bank_assistant.graph.service import ChatService
 from tests.unit.graph.harness import FakeRetriever, Harness, ev, make_harness, plan
 
@@ -73,7 +75,7 @@ async def test_health_endpoints(settings: Settings) -> None:
         assert (await client.get("/health/live")).json()["status"] == "ok"
         ready = await client.get("/health/ready")
         assert ready.status_code == 200
-        assert ready.json()["checks"] == {"checkpointer": "ok"}
+        assert ready.json()["checks"] == {"checkpointer": "ok", "identity_provider": "ok"}
         h.service.health_checks["vector_store"] = down
         degraded = await client.get("/health/ready")
         assert degraded.status_code == 503
@@ -152,10 +154,7 @@ async def test_invalid_chat_requests_get_a_problem_response(
 
 async def test_second_turn_on_a_busy_thread_is_a_conflict(settings: Settings) -> None:
     h = answering_harness(settings)
-    lock = asyncio.Lock()
-    h.service._locks["u-mei::c-1"] = lock
-    await lock.acquire()
-    async with api_client(settings, h) as client:
+    async with h.service.turn_locks.hold("u-mei::c-1"), api_client(settings, h) as client:
         response = await client.post(
             "/v1/chat/stream", json={"message": "hi", "thread_id": "c-1"}, headers=VIEWER
         )
@@ -206,3 +205,30 @@ async def test_oversized_bodies_and_unknown_routes(settings: Settings) -> None:
     assert missing.status_code == 404
     assert missing.headers["content-type"] == "application/problem+json"
     assert missing.headers["x-content-type-options"] == "nosniff"
+
+
+async def test_rate_limit_returns_429_with_retry_after(settings: Settings) -> None:
+    tight = BucketSpec(capacity=3, per_minute=1)
+    roles = ("viewer", "analyst", "admin")
+    settings = settings.model_copy(
+        update={"rate_limit": RateLimitSettings(buckets=dict.fromkeys(roles, tight))}
+    )
+    turn = {"message": "Why?", "thread_id": "c-1"}
+    async with api_client(settings, answering_harness(settings)) as client:
+        first = await client.get("/v1/me", headers=VIEWER)  # a read costs 0.1
+        assert first.headers["X-RateLimit-Limit"] == "3"
+        assert first.headers["X-RateLimit-Remaining"] == "2"  # 2.9 left, shown rounded down
+        for _ in range(2):  # two turns: 0.9 left
+            assert (await client.post("/v1/chat", json=turn, headers=VIEWER)).status_code == 200
+        refused = await client.post("/v1/chat", json=turn, headers=VIEWER)
+    assert refused.status_code == 429
+    assert refused.headers["content-type"] == "application/problem+json"
+    assert int(refused.headers["Retry-After"]) >= 1
+    assert refused.json()["code"] == "rate_limited"
+
+
+def test_permission_guard() -> None:
+    viewer = Principal(user_id="u", username="u", role=Role.VIEWER)
+    assert require(Permission.CHAT)(viewer) is viewer
+    with pytest.raises(AuthorizationError):
+        require(Permission.ADMIN_TOOLS)(viewer)

@@ -27,4 +27,10 @@ holds) before storage.
 
 ## Consequences
 - Postgres becomes a required service (already needed for checkpoints).
+
+## As built (Phase 5)
+`MEMORY__CHECKPOINTER=postgres` uses `AsyncPostgresSaver` over a psycopg connection pool
+(`autocommit`, `dict_row`, `prepare_threshold=0` so it also works behind PgBouncer), with the same
+restricted serializer as SQLite. `setup()` creates and migrates the tables at startup. A live test
+proves a conversation survives a restart (a new pool) and that deleting a thread removes it.
 - Memory extraction costs one cheap `worker` call per turn; it can be disabled by config.

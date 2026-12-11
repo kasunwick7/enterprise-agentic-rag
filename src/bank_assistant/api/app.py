@@ -39,11 +39,14 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.auth = auth_provider or build_auth_provider(cfg.auth)
         app.state.service = None
-        async with assistant_factory(cfg) as service:
-            app.state.service = service
-            log.info("api_ready", environment=cfg.environment.value, auth=cfg.auth.provider)
-            yield
-            app.state.service = None
+        try:
+            async with assistant_factory(cfg) as service:
+                app.state.service = service
+                log.info("api_ready", environment=cfg.environment.value, auth=cfg.auth.provider)
+                yield
+                app.state.service = None
+        finally:
+            await app.state.auth.aclose()
         log.info("api_stopped")
 
     public_docs = cfg.environment is not Environment.PROD

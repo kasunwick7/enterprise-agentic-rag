@@ -2,6 +2,10 @@
 
 Run with ``uv run bank-ui`` (the API must be running: ``uv run bank-api``).
 
+Sign-in depends on ``AUTH__PROVIDER``: demo users (static) or Keycloak, where ``st.login()``
+runs the OIDC authorization-code flow with PKCE and Streamlit keeps the tokens in a signed,
+HTTP-only cookie. The app forwards the access token to the API, which validates it itself.
+
 Streamlit re-runs this whole script on every interaction; anything that must survive a
 re-run lives in ``st.session_state``. While an answer streams, this script run is busy: if the
 user sends another message, Streamlit stops the run, the HTTP stream closes, and the API
@@ -21,6 +25,7 @@ from bank_assistant.ui.activity import ActivityPanel
 from bank_assistant.ui.client import ApiClient, ApiError
 
 settings = get_settings()
+SSO = settings.auth.provider == "keycloak"
 st.set_page_config(page_title="Helix Assist", page_icon=":material/account_balance:", layout="wide")
 
 
@@ -44,10 +49,39 @@ for key, default in (
     ("messages", []),
     ("panel", None),
     ("threads", {}),
+    ("expired", False),
 ):
     ss.setdefault(key, default)
 if ss.thread_id is None:
     ss.thread_id = _new_thread_id()
+
+
+def _sso_token() -> str | None:
+    """The Keycloak access token of the signed-in user, read fresh on every run."""
+    if not st.user.is_logged_in:
+        return None
+    token = st.user.tokens.get("access")
+    return str(token) if token else None
+
+
+def _api_failed(exc: ApiError) -> str:
+    """Remember an expired session (401) so the page can offer to sign in again."""
+    if exc.status == 401:
+        ss.expired = True
+    return exc.message
+
+
+def _sign_out() -> None:
+    for key in ("token", "me", "panel"):
+        ss[key] = None
+    ss.messages, ss.threads, ss.expired = [], {}, False
+    if SSO and st.user.is_logged_in:
+        st.logout()  # ends the Keycloak session too (OIDC end-session), then reloads
+    st.rerun()
+
+
+if SSO:
+    ss.token = _sso_token()
 
 
 def _reset_conversation(thread_id: str | None = None) -> None:
@@ -59,7 +93,8 @@ def _reset_conversation(thread_id: str | None = None) -> None:
 def _load_history() -> None:
     try:
         history = client.history(ss.token, ss.thread_id)
-    except ApiError:
+    except ApiError as exc:
+        _api_failed(exc)
         history = []
     ss.messages = [
         {
@@ -78,11 +113,34 @@ def _load_history() -> None:
 # --- sign in -----------------------------------------------------------------------------------
 
 
+def _sso_sign_in() -> None:
+    """Keycloak: the login itself happens on Keycloak's pages; back here, ask the API who
+    the token belongs to (it may be valid but carry no assistant role: 403)."""
+    if not st.user.is_logged_in:
+        st.write("Sign in with your Helix Commercial Bank account.")
+        if st.button("Sign in with Helix SSO", type="primary", icon=":material/login:"):
+            st.login()
+        return
+    try:
+        ss.me = client.me(ss.token or "")
+    except ApiError as exc:
+        st.error(exc.message, icon=":material/block:")
+        if st.button("Sign out", icon=":material/logout:"):
+            _sign_out()
+        return
+    ss.expired = False
+    _load_history()
+    st.rerun()
+
+
 def _sign_in_page() -> None:
     st.title(":material/account_balance: Helix Assist")
     st.caption(f"{settings.bank_name} · internal knowledge assistant")
     with st.container(border=True):
         st.markdown("#### Sign in")
+        if SSO:
+            _sso_sign_in()
+            return
         token = ""
         if settings.auth.provider == "static":
             users = settings.auth.static_users
@@ -137,7 +195,7 @@ with st.sidebar:
         try:
             client.delete_thread(ss.token, ss.thread_id)
         except ApiError as exc:
-            st.error(exc.message)
+            st.error(_api_failed(exc))
         else:
             ss.threads.pop(ss.thread_id, None)
             _reset_conversation()
@@ -148,10 +206,7 @@ with st.sidebar:
     color = {"ok": "green", "degraded": "orange"}.get(status, "red")
     st.caption(f"Service: :{color}[{status}] · thread `{ss.thread_id}`")
     if st.button("Sign out", icon=":material/logout:", use_container_width=True):
-        for key in ("token", "me", "panel"):
-            ss[key] = None
-        ss.messages, ss.threads = [], {}
-        st.rerun()
+        _sign_out()
 
 # --- main layout -------------------------------------------------------------------------------
 
@@ -160,6 +215,15 @@ st.caption(
     f"{settings.bank_name} · ask about policies, architecture, runbooks, incidents, product "
     "specifications and meeting notes. Answers cite their sources."
 )
+if ss.expired:
+    with st.container(border=True):
+        st.warning(
+            "Your session has expired. Sign in again to continue.", icon=":material/lock_clock:"
+        )
+        if SSO and st.button("Sign in again", type="primary", icon=":material/login:"):
+            st.login()  # Keycloak may still have a session: often no password needed
+        elif not SSO and st.button("Sign in again", type="primary"):
+            _sign_out()
 chat_col, panel_col = st.columns([3, 2], gap="large")
 
 with chat_col:
@@ -206,7 +270,7 @@ if prompt:
             with panel_slot.container():
                 render.activity_panel(panel)
     except ApiError as exc:
-        failure = exc.message
+        failure = _api_failed(exc)
         panel.apply({"event": "error", "message": exc.message})
 
     if final is not None:

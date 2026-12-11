@@ -52,6 +52,11 @@ class RequestContextMiddleware:
                 out["X-Request-ID"] = request_id
                 for name, value in SECURITY_HEADERS.items():
                     out.setdefault(name, value)
+                # Set by the RateLimit dependency: the caller's remaining budget.
+                decision = scope["state"].get("rate_limit")
+                if decision is not None:
+                    out["X-RateLimit-Limit"] = f"{decision.limit:g}"
+                    out["X-RateLimit-Remaining"] = f"{int(decision.remaining)}"
             await send(message)
 
         bind_context(request_id=request_id)

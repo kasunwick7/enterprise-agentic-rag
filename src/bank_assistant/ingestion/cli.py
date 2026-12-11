@@ -8,10 +8,10 @@ uv run bank-ingest --dry-run    # parse + chunk only, no external calls
 from __future__ import annotations
 
 import argparse
-import asyncio
 import statistics
 import sys
 
+from bank_assistant import aio
 from bank_assistant.config import Settings, get_settings
 from bank_assistant.errors import AppError, ConfigurationError
 from bank_assistant.ingestion.pipeline import IngestionPipeline, IngestionReport
@@ -80,9 +80,9 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(settings)
     try:
         if args.dry_run:
-            asyncio.run(_dry_run(settings))
+            aio.run(_dry_run(settings))
             return 0
-        report = asyncio.run(_run(settings, args.force))
+        report = aio.run(_run(settings, args.force))
         return 1 if report.failed else 0
     except AppError as exc:
         log.error("ingestion_aborted", code=exc.code, detail=exc.detail)

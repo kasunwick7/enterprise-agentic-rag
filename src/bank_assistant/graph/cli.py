@@ -14,6 +14,7 @@ import asyncio
 import sys
 import uuid
 
+from bank_assistant import aio
 from bank_assistant.auth.principal import Principal, Role
 from bank_assistant.config import get_settings
 from bank_assistant.errors import AppError
@@ -103,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     user_id = args.user or f"dev-{role.value}"
     principal = Principal(user_id=user_id, username=user_id, role=role, display_name=user_id)
     try:
-        asyncio.run(_repl(principal, args.thread or _new_thread(), args.quiet))
+        aio.run(_repl(principal, args.thread or _new_thread(), args.quiet))
     except AppError as exc:
         print(f"error: {exc.code}: {exc.detail}", file=sys.stderr)
         return 2

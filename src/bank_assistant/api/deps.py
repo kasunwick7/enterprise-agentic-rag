@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from collections.abc import Callable
+from typing import Annotated, Literal
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from bank_assistant.api.schemas import ChatRequest
-from bank_assistant.auth.principal import Principal
+from bank_assistant.auth.principal import Permission, Principal
 from bank_assistant.auth.providers import AuthProvider
-from bank_assistant.errors import AuthenticationError, ConflictError, DependencyError
+from bank_assistant.errors import (
+    AuthenticationError,
+    AuthorizationError,
+    ConflictError,
+    DependencyError,
+)
 from bank_assistant.graph.service import ChatService
 
 _bearer = HTTPBearer(auto_error=False, description="Access token")
@@ -48,8 +54,44 @@ PrincipalDep = Annotated[Principal, Depends(get_principal)]
 RequestIdDep = Annotated[str, Depends(get_request_id)]
 
 
-def checked_chat_request(
-    body: ChatRequest, principal: PrincipalDep, service: ServiceDep
+def require(permission: Permission) -> Callable[[Principal], Principal]:
+    """Route guard: ``principal: Annotated[Principal, Depends(require(Permission.X))]``.
+    Authorization is decided from the role's policy (auth/principal.py), never in the route."""
+
+    def check(principal: PrincipalDep) -> Principal:
+        if not principal.can(permission):
+            raise AuthorizationError(f"role {principal.role} lacks {permission}")
+        return principal
+
+    return check
+
+
+class RateLimit:
+    """Spend from the caller's token bucket (limits/ratelimit.py). Usable as a dependency:
+    ``dependencies=[Depends(RateLimit("chat"))]``. The remaining budget is reported in
+    ``X-RateLimit-*`` response headers (added by the middleware); a refusal is a 429 with
+    ``Retry-After``."""
+
+    def __init__(self, kind: Literal["chat", "read"]) -> None:
+        self.kind = kind
+
+    async def __call__(
+        self, request: Request, principal: PrincipalDep, service: ServiceDep
+    ) -> None:
+        limits = service.settings.rate_limit
+        cost = limits.chat_cost if self.kind == "chat" else limits.read_cost
+        if cost <= 0:
+            return
+        decision = await service.check_rate(principal, cost)
+        if decision is not None:
+            request.state.rate_limit = decision
+
+
+ChatPrincipalDep = Annotated[Principal, Depends(require(Permission.CHAT))]
+
+
+async def checked_chat_request(
+    body: ChatRequest, principal: ChatPrincipalDep, service: ServiceDep
 ) -> ChatRequest:
     """Validate a chat turn *before* the response starts.
 
@@ -58,7 +100,7 @@ def checked_chat_request(
     dependency, while a proper problem response is still possible.
     """
     service.validate_turn(principal, body.thread_id, body.message)
-    if service.is_busy(principal, body.thread_id):
+    if await service.is_busy(principal, body.thread_id):
         raise ConflictError(
             f"turn in progress on {body.thread_id}",
             user_message="I'm still answering your previous message in this conversation.",

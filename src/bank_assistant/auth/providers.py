@@ -1,8 +1,8 @@
 """Authentication providers: turn a bearer token into a ``Principal`` (ADR 008).
 
 ``AuthProvider`` is the port. ``StaticTokenAuth`` serves hard-coded users for development and
-tests; the Keycloak (OIDC/JWT) adapter arrives in Phase 5 behind the same interface, so routes
-never change.
+tests; ``KeycloakJWTAuth`` (auth/keycloak.py) validates OIDC access tokens. Routes only ever see
+a ``Principal``, so switching providers is configuration (``AUTH__PROVIDER``).
 """
 
 from __future__ import annotations
@@ -18,7 +18,15 @@ from bank_assistant.knowledge.models import Department
 
 
 class AuthProvider(Protocol):
-    async def authenticate(self, token: str) -> Principal: ...
+    async def authenticate(self, token: str) -> Principal:
+        """Return the caller, or raise AuthenticationError (401) / AuthorizationError (403)."""
+        ...
+
+    async def health(self) -> str:
+        """ "ok" when the provider can authenticate (used by the readiness probe)."""
+        ...
+
+    async def aclose(self) -> None: ...
 
 
 def _digest(token: str) -> bytes:
@@ -47,6 +55,12 @@ class StaticTokenAuth:
             raise AuthenticationError("unknown token")
         return match
 
+    async def health(self) -> str:
+        return "ok"
+
+    async def aclose(self) -> None:
+        return None
+
 
 def _principal(u: StaticUser) -> Principal:
     return Principal(
@@ -61,4 +75,8 @@ def _principal(u: StaticUser) -> Principal:
 def build_auth_provider(settings: AuthSettings) -> AuthProvider:
     if settings.provider == "static":
         return StaticTokenAuth(settings.static_users)
-    raise ConfigurationError("the keycloak auth provider is added in Phase 5")
+    if settings.provider == "keycloak":
+        from bank_assistant.auth.keycloak import KeycloakJWTAuth
+
+        return KeycloakJWTAuth(settings.keycloak)
+    raise ConfigurationError(f"unknown auth provider {settings.provider!r}")
