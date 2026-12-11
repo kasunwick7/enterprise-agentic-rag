@@ -1,0 +1,48 @@
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from bank_assistant.config import ModelSlot, ModelSpec, Settings, StructuredOutputMethod
+
+
+def test_default_slots_use_free_tier_models(settings: Settings) -> None:
+    assert settings.llm.router.model == "google_genai:gemini-3.5-flash-lite"
+    assert settings.llm.synthesizer.name == "gemma-4-31b-it"
+    assert settings.llm.synthesizer.structured_output is StructuredOutputMethod.JSON_PROMPT
+
+
+def test_chain_is_primary_then_fallbacks(settings: Settings) -> None:
+    chain = settings.llm.chain_for(ModelSlot.SYNTHESIZER)
+    assert [s.name for s in chain] == ["gemma-4-31b-it", "gemini-3.5-flash-lite"]
+    assert settings.llm.chain_for(ModelSlot.ROUTER) == [settings.llm.router]
+
+
+def test_nested_env_var_switches_one_slot_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM__SYNTHESIZER__MODEL", "openai:gpt-test")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.llm.synthesizer.provider == "openai"
+    # Other slots keep their defaults.
+    assert s.llm.router.provider == "google_genai"
+
+
+@pytest.mark.parametrize("bad", ["gemini", ":model", "provider:", ""])
+def test_model_string_must_be_provider_colon_name(bad: str) -> None:
+    with pytest.raises(ValidationError):
+        ModelSpec(model=bad)
+
+
+def test_secrets_never_appear_in_repr(settings: Settings) -> None:
+    assert "test-google-key" not in repr(settings)
+    assert "test-google-key" not in str(settings.model_dump())
+
+
+def test_tracing_requires_langsmith_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    with pytest.raises(ValidationError, match="LANGSMITH_API_KEY"):
+        Settings(_env_file=None, langsmith_tracing=True)  # type: ignore[call-arg]
+
+
+def test_json_logs_default_to_prod_only() -> None:
+    assert Settings(_env_file=None, environment="prod").use_json_logs  # type: ignore[call-arg]
+    assert not Settings(_env_file=None, environment="dev").use_json_logs  # type: ignore[call-arg]

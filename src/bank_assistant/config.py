@@ -1,0 +1,167 @@
+"""Typed application configuration.
+
+All configuration comes from environment variables (and a local ``.env`` file in development).
+Nothing else in the codebase reads ``os.environ`` directly. That gives us one place to see every
+knob, validation at startup instead of a crash mid-request, and secrets wrapped in ``SecretStr``
+so they never leak into logs or tracebacks.
+
+Nested settings use ``__`` as the delimiter, e.g.::
+
+    LLM__SYNTHESIZER__MODEL=openai:gpt-5-mini
+    LLM__ROUTER__TEMPERATURE=0
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from functools import lru_cache
+from typing import Self
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Environment(StrEnum):
+    DEV = "dev"
+    TEST = "test"
+    PROD = "prod"
+
+
+class ModelSlot(StrEnum):
+    """A *role* an LLM plays. Code asks for a slot, never for a concrete model (ADR 003)."""
+
+    ROUTER = "router"  # supervisor: intent + routing; fast, structured output
+    GUARD = "guard"  # safety classification and grounding checks; fast, cheap
+    WORKER = "worker"  # RLM batch analysis, summaries, memory extraction; cheap, parallel
+    SYNTHESIZER = "synthesizer"  # the final user-facing answer; best quality
+
+
+class StructuredOutputMethod(StrEnum):
+    NATIVE = "native"  # the provider's own tool-calling / JSON-schema support
+    JSON_PROMPT = "json_prompt"  # schema in the prompt, parse + validate + repair ourselves
+
+
+class ModelSpec(BaseModel):
+    """How to build one chat model."""
+
+    model_config = ConfigDict(frozen=True)
+
+    model: str = Field(
+        description="'<provider>:<model-name>', e.g. 'google_genai:gemini-3.5-flash-lite'"
+    )
+    # None = provider default. Some models (e.g. Gemini 3.5 Flash-Lite) use fixed sampling and
+    # ignore temperature, so we only send it when explicitly set.
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, gt=0)
+    timeout_s: float = Field(default=30.0, gt=0)
+    # Kept low on purpose: retrying a dead provider for a long time delays the fallback model.
+    max_retries: int = Field(default=1, ge=0, le=5)
+    structured_output: StructuredOutputMethod = StructuredOutputMethod.NATIVE
+
+    @field_validator("model")
+    @classmethod
+    def _provider_and_name(cls, value: str) -> str:
+        provider, sep, name = value.partition(":")
+        if not sep or not provider.strip() or not name.strip():
+            raise ValueError("model must look like '<provider>:<model-name>'")
+        return value.strip()
+
+    @property
+    def provider(self) -> str:
+        return self.model.partition(":")[0]
+
+    @property
+    def name(self) -> str:
+        return self.model.partition(":")[2]
+
+
+# Free-tier defaults (see ADR 003 for the reasoning).
+_FLASH_LITE = "google_genai:gemini-3.5-flash-lite"
+_GEMMA = "google_genai:gemma-4-31b-it"
+
+
+class LLMSettings(BaseModel):
+    router: ModelSpec = ModelSpec(model=_FLASH_LITE)
+    guard: ModelSpec = ModelSpec(model=_FLASH_LITE, timeout_s=15.0)
+    worker: ModelSpec = ModelSpec(model=_FLASH_LITE)
+    synthesizer: ModelSpec = ModelSpec(
+        model=_GEMMA,
+        temperature=0.2,
+        timeout_s=60.0,
+        # Gemma's tool calling through the Gemini API is unreliable, so we do structured
+        # output ourselves (prompt + parse + validate).
+        structured_output=StructuredOutputMethod.JSON_PROMPT,
+    )
+    # Tried in order when the slot's primary model fails.
+    fallbacks: dict[ModelSlot, list[ModelSpec]] = Field(
+        default_factory=lambda: {ModelSlot.SYNTHESIZER: [ModelSpec(model=_FLASH_LITE)]}
+    )
+
+    def spec_for(self, slot: ModelSlot) -> ModelSpec:
+        spec: ModelSpec = getattr(self, slot.value)
+        return spec
+
+    def chain_for(self, slot: ModelSlot) -> list[ModelSpec]:
+        """Primary model followed by its fallbacks."""
+        return [self.spec_for(slot), *self.fallbacks.get(slot, [])]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        env_nested_delimiter="__",
+        extra="ignore",  # the .env may hold variables meant for other tools
+    )
+
+    # --- application -------------------------------------------------------
+    environment: Environment = Environment.DEV
+    app_name: str = "enterprise-agentic-rag"
+    # A fictional bank. The assistant must never impersonate a real institution.
+    bank_name: str = "Helix Commercial Bank"
+
+    # --- logging -----------------------------------------------------------
+    log_level: str = "INFO"
+    # None = decide from environment (JSON in prod, pretty console otherwise).
+    log_json: bool | None = None
+
+    # --- LLM providers -----------------------------------------------------
+    llm: LLMSettings = LLMSettings()
+    google_api_key: SecretStr | None = None
+    openai_api_key: SecretStr | None = None
+    anthropic_api_key: SecretStr | None = None
+    ollama_base_url: str = "http://localhost:11434"
+
+    # --- external services (used from later phases) ------------------------
+    pinecone_api_key: SecretStr | None = None
+
+    # --- observability -----------------------------------------------------
+    langsmith_api_key: SecretStr | None = None
+    langsmith_tracing: bool = False
+    langsmith_project: str = "enterprise-agentic-rag"
+
+    @field_validator("log_level")
+    @classmethod
+    def _valid_log_level(cls, value: str) -> str:
+        level = value.upper()
+        if level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            raise ValueError(f"unknown log level {value!r}")
+        return level
+
+    @model_validator(mode="after")
+    def _tracing_needs_key(self) -> Self:
+        if self.langsmith_tracing and self.langsmith_api_key is None:
+            raise ValueError("LANGSMITH_TRACING=true requires LANGSMITH_API_KEY")
+        return self
+
+    @property
+    def use_json_logs(self) -> bool:
+        if self.log_json is not None:
+            return self.log_json
+        return self.environment is Environment.PROD
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Process-wide settings, loaded once. Tests build ``Settings(...)`` directly instead."""
+    return Settings()
