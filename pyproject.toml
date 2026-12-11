@@ -20,6 +20,7 @@ dependencies = [
 
 [project.scripts]
 bank-ingest = "bank_assistant.ingestion.cli:main"
+bank-search = "bank_assistant.retrieval.cli:main"
 
 [project.optional-dependencies]
 openai = [

@@ -16,7 +16,7 @@ from __future__ import annotations
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -153,6 +153,22 @@ class IngestionSettings(BaseModel):
         return self.processed_dir / "documents"
 
 
+class RetrievalSettings(BaseModel):
+    """Hybrid search knobs (ADR 005). Tune with the retrieval eval: `uv run bank-search --eval`."""
+
+    top_k: int = Field(default=6, gt=0, le=50)  # evidence chunks handed to the agent
+    dense_candidates: int = Field(default=20, gt=0, le=100)  # per namespace
+    sparse_candidates: int = Field(default=20, gt=0, le=100)
+    fusion: Literal["weighted", "rrf"] = "weighted"
+    alpha: float = Field(default=0.5, ge=0.0, le=1.0)  # weight of dense in weighted fusion
+    rrf_k: int = Field(default=60, gt=0)
+    rerank_enabled: bool = True
+    rerank_model: str = "bge-reranker-v2-m3"
+    rerank_candidates: int = Field(default=20, gt=0, le=100)
+    rerank_timeout_s: float = Field(default=10.0, gt=0)
+    query_cache_size: int = Field(default=256, ge=0)  # cached query embeddings
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -184,6 +200,7 @@ class Settings(BaseSettings):
     pinecone: PineconeSettings = PineconeSettings()
     pinecone_api_key: SecretStr | None = None
     ingestion: IngestionSettings = IngestionSettings()
+    retrieval: RetrievalSettings = RetrievalSettings()
 
     # --- observability -----------------------------------------------------
     langsmith_api_key: SecretStr | None = None

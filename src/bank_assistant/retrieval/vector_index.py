@@ -14,6 +14,7 @@ Pinecone details that shape this code:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -25,6 +26,7 @@ from bank_assistant.errors import ConfigurationError, VectorStoreError
 from bank_assistant.logging_setup import get_logger
 from bank_assistant.resilience import retrying
 from bank_assistant.retrieval.bm25 import SparseVector
+from bank_assistant.retrieval.filters import matches_filter
 
 log = get_logger(__name__)
 UPSERT_BATCH = 100
@@ -38,6 +40,14 @@ class VectorRecord:
     sparse: SparseVector | None = None
 
 
+@dataclass(frozen=True)
+class VectorMatch:
+    id: str
+    score: float
+    metadata: Mapping[str, Any]
+    namespace: str
+
+
 class VectorIndex(Protocol):
     name: str
 
@@ -48,6 +58,16 @@ class VectorIndex(Protocol):
     async def delete(self, ids: Sequence[str], namespace: str) -> None: ...
 
     async def namespace_counts(self) -> dict[str, int]: ...
+
+    async def query(
+        self,
+        *,
+        namespace: str,
+        top_k: int,
+        vector: list[float] | None = None,
+        sparse: SparseVector | None = None,
+        filter: Mapping[str, Any] | None = None,
+    ) -> list[VectorMatch]: ...
 
 
 def clean_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
@@ -112,6 +132,30 @@ class PineconeIndex:
         stats = await self._call("describe_index_stats")
         return {ns: info.vector_count for ns, info in (stats.namespaces or {}).items()}
 
+    async def query(
+        self,
+        *,
+        namespace: str,
+        top_k: int,
+        vector: list[float] | None = None,
+        sparse: SparseVector | None = None,
+        filter: Mapping[str, Any] | None = None,
+    ) -> list[VectorMatch]:
+        response = await self._call(
+            "query",
+            namespace=namespace,
+            top_k=top_k,
+            vector=vector,
+            sparse_vector=sparse.to_pinecone() if sparse else None,
+            filter=dict(filter) if filter else None,
+            include_metadata=True,
+            timeout=self._timeout,
+        )
+        return [
+            VectorMatch(m.id, float(m.score), dict(m.metadata or {}), namespace)
+            for m in response.matches
+        ]
+
     async def _call(self, method: str, **kwargs: Any) -> Any:
         try:
             async for attempt in retrying(attempts=3):
@@ -143,6 +187,13 @@ class PineconeIndexes:
             await self.__aexit__(None, None, None)
             raise
         return self
+
+    @property
+    def client(self) -> PineconeAsyncio:
+        """The shared client, e.g. for the hosted reranker (``client.inference``)."""
+        if self._client is None:
+            raise RuntimeError("PineconeIndexes used outside 'async with'")
+        return self._client
 
     async def __aexit__(self, *_: object) -> None:
         for handle in self._handles:
@@ -203,3 +254,41 @@ class InMemoryIndex:
 
     async def namespace_counts(self) -> dict[str, int]:
         return {ns: len(records) for ns, records in self.namespaces.items() if records}
+
+    async def query(
+        self,
+        *,
+        namespace: str,
+        top_k: int,
+        vector: list[float] | None = None,
+        sparse: SparseVector | None = None,
+        filter: Mapping[str, Any] | None = None,
+    ) -> list[VectorMatch]:
+        """Brute-force search with the same semantics as Pinecone: cosine for dense records,
+        dot product for sparse ones, and the same metadata filter language."""
+        scored: list[VectorMatch] = []
+        for record in self.namespaces.get(namespace, {}).values():
+            if filter and not matches_filter(record.metadata, filter):
+                continue
+            if vector is not None and record.values is not None:
+                score = _cosine(vector, record.values)
+            elif sparse is not None and record.sparse is not None:
+                score = _sparse_dot(sparse, record.sparse)
+                if score <= 0:
+                    continue  # sparse indexes only return records sharing a term
+            else:
+                continue
+            scored.append(VectorMatch(record.id, score, record.metadata, namespace))
+        scored.sort(key=lambda m: m.score, reverse=True)
+        return scored[:top_k]
+
+
+def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
+    norm = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+    return dot / norm if norm else 0.0
+
+
+def _sparse_dot(a: SparseVector, b: SparseVector) -> float:
+    weights = dict(zip(b.indices, b.values, strict=True))
+    return sum(v * weights.get(i, 0.0) for i, v in zip(a.indices, a.values, strict=True))

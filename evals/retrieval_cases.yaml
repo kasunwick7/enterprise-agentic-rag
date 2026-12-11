@@ -1,0 +1,120 @@
+# Retrieval evaluation set: does search find the right documents?
+#
+#   expected  - documents that should appear in the top-k (any order)
+#   forbidden - documents that must NOT appear (wrong clearance, outside the date filter, ...)
+#   clearance - the caller's maximum access level
+#
+# Run: uv run bank-search --eval
+
+- id: salary-day-failures
+  query: Why do customer transfers fail on salary day?
+  clearance: internal
+  expected: [INC-2026-0004, INC-2025-0012, RBK-PAY-001]
+
+- id: exact-incident-id
+  query: INC-2026-0015 action items
+  clearance: internal
+  expected: [INC-2026-0015]
+
+- id: northgate-certificate
+  query: What happened when the NorthGate certificate expired?
+  clearance: internal
+  expected: [INC-2025-0031, INC-2026-0015]
+
+- id: rotate-partner-cert
+  query: How do I rotate a TLS certificate for a partner connection?
+  clearance: internal
+  expected: [RBK-SEC-001]
+
+- id: change-freeze
+  query: When is the change freeze around holidays and salary day?
+  clearance: internal
+  expected: [POL-OPS-002]
+
+- id: complaint-response-time
+  query: How long does the bank take to give a final response to a customer complaint?
+  clearance: public
+  expected: [POL-CUS-001]
+
+- id: sev1-response
+  query: Which severity level needs a response within 15 minutes?
+  clearance: internal
+  expected: [POL-OPS-001]
+
+- id: instant-daily-limit
+  query: What is the daily limit for Helix Instant payments for retail customers?
+  clearance: internal
+  expected: [PRD-PAY-001]
+
+- id: virtual-cards-count
+  query: How many virtual cards can a customer create?
+  clearance: internal
+  expected: [PRD-CRD-001]
+
+- id: jwks-unknown-kid
+  query: mobile login failing with unknown kid after key rotation
+  clearance: internal
+  expected: [RBK-DIG-001, INC-2026-0019]
+
+- id: hybrid-allowance
+  query: internet allowance for hybrid employees
+  clearance: internal
+  expected: [POL-HR-001]
+
+- id: cardnet-retry-storm
+  query: retry storm against CardNet
+  clearance: internal
+  expected: [INC-2026-0022]
+
+- id: password-length
+  query: minimum password length
+  clearance: internal
+  expected: [POL-SEC-003]
+
+- id: feature-flag-routing
+  query: feature flag routed payments to a deprecated endpoint
+  clearance: internal
+  expected: [INC-2026-0051]
+
+- id: dns-instant-payments
+  query: DNS change broke instant payments
+  clearance: internal
+  expected: [INC-2026-0038]
+
+# --- access control: same question, different clearance ---------------------------------------
+
+- id: fail-closed-confidential
+  query: When are payments declined if fraud scoring is unavailable?
+  clearance: confidential
+  expected: [PRD-RSK-001, ARC-PAY-001]
+
+- id: fail-closed-internal-cannot-see-confidential
+  query: When are payments declined if fraud scoring is unavailable?
+  clearance: internal
+  expected: []
+  forbidden: [PRD-RSK-001, ARC-PAY-001, INC-2026-0044]
+
+- id: dr-authority-restricted
+  query: Who can invoke disaster recovery failover?
+  clearance: restricted
+  expected: [RBK-TEC-001]
+
+- id: dr-authority-internal
+  query: Who can invoke disaster recovery failover?
+  clearance: internal
+  expected: []
+  forbidden: [RBK-TEC-001]
+
+- id: card-rto
+  query: recovery time objective for card authorisation
+  clearance: confidential
+  expected: [POL-RSK-002]
+
+# --- metadata filters ---------------------------------------------------------------------------
+
+- id: pool-incidents-last-year
+  query: connection pool exhaustion
+  clearance: internal
+  filters: {document_types: [incident], date_from: 2025-12-11, date_to: 2026-12-11}
+  expected: [INC-2025-0071, INC-2026-0004, INC-2026-0030]
+  forbidden: [INC-2025-0012, RBK-PAY-001]

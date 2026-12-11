@@ -5,7 +5,8 @@ orchestration over hybrid RAG in Pinecone, with FastAPI, Streamlit, MCP tools, R
 and LangSmith tracing. LLM providers (Gemini, OpenAI, Anthropic, Ollama) are swappable by
 configuration.
 
-> Status: **Phase 0 — foundations** (config, logging, errors, provider-agnostic LLM layer).
+> Status: **Phase 2 — hybrid retrieval** (foundations, PDF ingestion into Pinecone, dense + BM25
+> search with fusion, reranking and access control).
 > Design decisions live in [`docs/adr/`](docs/adr/README.md).
 
 ## Quickstart
@@ -36,6 +37,30 @@ LLM__FALLBACKS={"synthesizer":[{"model":"google_genai:gemini-3.5-flash-lite"}]}
 
 See [ADR 003](docs/adr/003-llm-provider-abstraction.md) for the reasoning and the free-tier defaults.
 
+## Knowledge base and search
+
+The corpus is 46 fictional PDFs in `data/corpus/` (regenerate with `uv run python tools/generate_corpus.py`).
+Ingestion is incremental: unchanged documents are skipped.
+
+```bash
+uv run bank-ingest --dry-run           # parse + chunk only
+uv run bank-ingest                     # embed and upsert into Pinecone (needs PINECONE_API_KEY)
+uv run bank-search "why do transfers fail on salary day" --clearance internal
+uv run bank-search "pool exhaustion" --type incident --from 2025-12-11 --mode sparse
+uv run bank-search --eval              # compare dense / BM25 / hybrid / rerank on evals/
+```
+
+Retrieval eval (21 cases, document-level, top-6):
+
+| configuration             | hit@k | recall | MRR  | access violations |
+|---------------------------|-------|--------|------|-------------------|
+| dense only                | 1.00  | 0.98   | 0.97 | 0                 |
+| BM25 only                 | 0.95  | 0.93   | 0.95 | 0                 |
+| hybrid (weighted / RRF)   | 1.00  | 0.98   | 0.97 | 0                 |
+| hybrid + rerank           | 1.00  | 0.98   | 1.00 | 0                 |
+
+See [ADR 005](docs/adr/005-hybrid-retrieval.md) for the design.
+
 ## Layout
 
 ```
@@ -47,6 +72,11 @@ src/bank_assistant/
     registry.py      per-provider constructor arguments
     structured.py    native vs json_prompt structured output (validate-and-repair)
     factory.py       slot -> models with fallbacks applied correctly
+  knowledge/         catalog models, layout-aware PDF parser, structure-aware chunker
+  ingestion/         incremental, crash-safe ingestion pipeline + CLI
+  retrieval/         embeddings, BM25, Pinecone adapter, filters, fusion, rerank, hybrid
+  evaluation/        retrieval eval (hit@k, recall, MRR, access violations)
+evals/               evaluation case sets
 tests/
   unit/              offline, fast (fake chat model)
   integration/       live provider smoke tests (-m integration)
