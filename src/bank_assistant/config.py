@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from functools import lru_cache
+from pathlib import Path
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
@@ -106,6 +107,52 @@ class LLMSettings(BaseModel):
         return [self.spec_for(slot), *self.fallbacks.get(slot, [])]
 
 
+class EmbeddingSettings(BaseModel):
+    """Dense embedding model. Changing model or dimensions requires a new dense index."""
+
+    model: str = "google_genai:gemini-embedding-2"
+    # Matryoshka-style models can truncate vectors; 768 keeps most quality at 1/4 the storage.
+    dimensions: int = Field(default=768, gt=0)
+    batch_size: int = Field(default=50, gt=0, le=100)
+    max_concurrency: int = Field(default=2, gt=0)  # parallel batches; free tiers are strict
+    timeout_s: float = Field(default=60.0, gt=0)
+
+    @property
+    def provider(self) -> str:
+        return self.model.partition(":")[0]
+
+    @property
+    def name(self) -> str:
+        return self.model.partition(":")[2]
+
+
+class PineconeSettings(BaseModel):
+    cloud: str = "aws"
+    region: str = "us-east-1"  # the region available on Pinecone's free Starter plan
+    dense_index: str = "helix-kb-dense"
+    sparse_index: str = "helix-kb-sparse"
+    timeout_s: float = Field(default=20.0, gt=0)
+
+
+class IngestionSettings(BaseModel):
+    corpus_dir: Path = Path("data/corpus")
+    processed_dir: Path = Path("data/processed")  # document store + BM25 statistics
+    chunk_tokens: int = Field(default=220, gt=50)
+    chunk_overlap_tokens: int = Field(default=40, ge=0)
+
+    @property
+    def catalog_path(self) -> Path:
+        return self.corpus_dir / "catalog.json"
+
+    @property
+    def bm25_stats_path(self) -> Path:
+        return self.processed_dir / "bm25_stats.json"
+
+    @property
+    def documents_dir(self) -> Path:
+        return self.processed_dir / "documents"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -132,8 +179,11 @@ class Settings(BaseSettings):
     anthropic_api_key: SecretStr | None = None
     ollama_base_url: str = "http://localhost:11434"
 
-    # --- external services (used from later phases) ------------------------
+    # --- knowledge base ----------------------------------------------------
+    embedding: EmbeddingSettings = EmbeddingSettings()
+    pinecone: PineconeSettings = PineconeSettings()
     pinecone_api_key: SecretStr | None = None
+    ingestion: IngestionSettings = IngestionSettings()
 
     # --- observability -----------------------------------------------------
     langsmith_api_key: SecretStr | None = None

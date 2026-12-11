@@ -130,6 +130,10 @@ class VectorStoreError(DependencyError):
     code = "vector_store_unavailable"
 
 
+class EmbeddingError(DependencyError):
+    code = "embedding_unavailable"
+
+
 class RerankerError(DependencyError):
     code = "reranker_unavailable"
 

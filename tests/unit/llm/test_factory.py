@@ -34,7 +34,11 @@ def test_unknown_provider_is_a_configuration_error(settings: Settings) -> None:
         build_chat_model(ModelSpec(model="acme:llm-1"), settings)
 
 
-def test_missing_api_key_is_a_configuration_error(settings: Settings) -> None:
+def test_missing_api_key_is_a_configuration_error(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Pretend the optional package is installed, so the key check is what fails.
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _name: object())
     with pytest.raises(ConfigurationError, match="OPENAI_API_KEY"):
         build_chat_model(ModelSpec(model="openai:gpt-test"), settings)
 
