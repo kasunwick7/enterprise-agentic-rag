@@ -1,0 +1,897 @@
+{
+  "version": 1,
+  "documents": [
+    {
+      "doc_id": "ARC-CBS-001",
+      "title": "Core Banking Integration Architecture",
+      "department": "core_banking",
+      "document_type": "architecture",
+      "access_level": "confidential",
+      "created_date": "2025-06-30",
+      "owner": "Tharindu Jayasinghe (Core Banking Lead)",
+      "tags": [
+        "core-banking",
+        "architecture",
+        "integration"
+      ],
+      "attributes": {},
+      "file": "architecture/ARC-CBS-001.pdf",
+      "sha256": "bc3f0581db41b34271a68f402f42f8335edead7a9bb53889e26ddaf0e76d6d2a"
+    },
+    {
+      "doc_id": "ARC-CRD-001",
+      "title": "Card Authorisation Architecture",
+      "department": "cards",
+      "document_type": "architecture",
+      "access_level": "confidential",
+      "created_date": "2025-10-01",
+      "owner": "Daniel Okafor (Chief Architect)",
+      "tags": [
+        "cards",
+        "architecture",
+        "card-authorisation",
+        "cardnet"
+      ],
+      "attributes": {},
+      "file": "architecture/ARC-CRD-001.pdf",
+      "sha256": "0e84e8c0389da59e340dafbd783c0faac03cdc0d597e7ae15bf40345d7cd7950"
+    },
+    {
+      "doc_id": "ARC-DIG-001",
+      "title": "Mobile Banking Platform Architecture",
+      "department": "digital_channels",
+      "document_type": "architecture",
+      "access_level": "internal",
+      "created_date": "2025-08-20",
+      "owner": "Liam O'Connor (Mobile Platform Lead)",
+      "tags": [
+        "mobile-banking",
+        "architecture",
+        "identity"
+      ],
+      "attributes": {},
+      "file": "architecture/ARC-DIG-001.pdf",
+      "sha256": "0eeccfe5e6787ee3bf32c45db7967d2ec00406eca1f374b9850f38a2fc028d68"
+    },
+    {
+      "doc_id": "ARC-PAY-001",
+      "title": "Payments Platform Architecture",
+      "department": "payments",
+      "document_type": "architecture",
+      "access_level": "confidential",
+      "created_date": "2025-09-15",
+      "owner": "Daniel Okafor (Chief Architect)",
+      "tags": [
+        "payments",
+        "architecture",
+        "payment-gateway",
+        "instant-payments"
+      ],
+      "attributes": {},
+      "file": "architecture/ARC-PAY-001.pdf",
+      "sha256": "712aed7f5fa596f22ee8a8b36714d005e5d3f3cd178c233610f2bd59080e4513"
+    },
+    {
+      "doc_id": "ARC-SEC-001",
+      "title": "Network Security Architecture",
+      "department": "security",
+      "document_type": "architecture",
+      "access_level": "restricted",
+      "created_date": "2025-12-01",
+      "owner": "Aisha Khan (CISO)",
+      "tags": [
+        "security",
+        "network",
+        "architecture",
+        "zero-trust"
+      ],
+      "attributes": {},
+      "file": "architecture/ARC-SEC-001.pdf",
+      "sha256": "22ac0f519a6824fc8cf88c44b846b42ad5693368aed9a3eba6f22e8c3e40d50a"
+    },
+    {
+      "doc_id": "ARC-TEC-001",
+      "title": "Observability Platform Architecture",
+      "department": "technology",
+      "document_type": "architecture",
+      "access_level": "internal",
+      "created_date": "2025-11-10",
+      "owner": "Kenji Watanabe (Infrastructure Lead)",
+      "tags": [
+        "observability",
+        "monitoring",
+        "logging",
+        "alerting"
+      ],
+      "attributes": {},
+      "file": "architecture/ARC-TEC-001.pdf",
+      "sha256": "e9c6956d001eb84764004a6113a6bf2e0c6e3635842e733089f585f7f0d72a7e"
+    },
+    {
+      "doc_id": "INC-2025-0012",
+      "title": "Payment Gateway Degradation - Database Connection Pool Exhaustion at Month End",
+      "department": "payments",
+      "document_type": "incident",
+      "access_level": "internal",
+      "created_date": "2025-03-04",
+      "owner": "Ruwan Silva (Payments SRE Lead)",
+      "tags": [
+        "payment-gateway",
+        "database",
+        "connection-pool",
+        "month-end"
+      ],
+      "attributes": {
+        "service": "payment-gateway",
+        "severity": "SEV2",
+        "duration_minutes": 74,
+        "root_cause_category": "connection_pool_exhaustion",
+        "incident_date": "2025-02-28"
+      },
+      "file": "incident/INC-2025-0012.pdf",
+      "sha256": "7080fd6c0f80c2aa22255be62531323e02618ba569a97d98c641253b3aa1f583"
+    },
+    {
+      "doc_id": "INC-2025-0031",
+      "title": "Instant Payments Outage - Expired mTLS Client Certificate for NorthGate Switch",
+      "department": "payments",
+      "document_type": "incident",
+      "access_level": "internal",
+      "created_date": "2025-05-19",
+      "owner": "Nadia Perera (Head of Payments Engineering)",
+      "tags": [
+        "instant-payments",
+        "tls",
+        "certificate",
+        "northgate"
+      ],
+      "attributes": {
+        "service": "instant-payments-hub",
+        "severity": "SEV1",
+        "duration_minutes": 96,
+        "root_cause_category": "tls_certificate_expiry",
+        "incident_date": "2025-05-14"
+      },
+      "file": "incident/INC-2025-0031.pdf",
+      "sha256": "efc7b04f42a66b4fc730fbb4c824864bd599aee8b8d5bd1c6840d0cf4d0c822a"
+    },
+    {
+      "doc_id": "INC-2025-0047",
+      "title": "Card Authorisation Delays - CardNet Processor Timeouts",
+      "department": "cards",
+      "document_type": "incident",
+      "access_level": "internal",
+      "created_date": "2025-09-02",
+      "owner": "Mei Lin (Cards Product Manager)",
+      "tags": [
+        "card-authorisation",
+        "cardnet",
+        "third-party",
+        "timeout"
+      ],
+      "attributes": {
+        "service": "card-auth-service",
+        "severity": "SEV2",
+        "duration_minutes": 52,
+        "root_cause_category": "third_party_timeout",
+        "incident_date": "2025-08-29"
+      },
+      "file": "incident/INC-2025-0047.pdf",
+      "sha256": "4b37289a932799c9746a561b579d37cb364f0d677780f5af1f98f40281800bb6"
+    },
+    {
+      "doc_id": "INC-2025-0063",
+      "title": "Payment Gateway Throttling - Incorrect Rate Limit Configuration Deployed",
+      "department": "payments",
+      "document_type": "incident",
+      "access_level": "internal",
+      "created_date": "2025-11-06",
+      "owner": "Ruwan Silva (Payments SRE Lead)",
+      "tags": [
+        "payment-gateway",
+        "configuration",
+        "change-management",
+        "rate-limit"
+      ],
+      "attributes": {
+        "service": "payment-gateway",
+        "severity": "SEV2",
+        "duration_minutes": 38,
+        "root_cause_category": "configuration_error",
+        "incident_date": "2025-11-03"
+      },
+      "file": "incident/INC-2025-0063.pdf",
+      "sha256": "ad406793a773f87ef50cc5b5c645c4e62d97016bc1dfc07ddfaec842a14b5b02"
+    },
+    {
+      "doc_id": "INC-2025-0071",
+      "title": "Payment Gateway Outage on Christmas Eve - Connection Pool Exhaustion",
+      "department": "payments",
+      "document_type": "incident",
+      "access_level": "internal",
+      "created_date": "2025-12-29",
+      "owner": "Ruwan Silva (Payments SRE Lead)",
+      "tags": [
+        "payment-gateway",
+        "database",
+        "connection-pool",
+        "seasonal-peak"
+      ],
+      "attributes": {
+        "service": "payment-gateway",
+        "severity": "SEV1",
+        "duration_minutes": 112,
+        "root_cause_category": "connection_pool_exhaustion",
+        "incident_date": "2025-12-24"
+      },
+      "file": "incident/INC-2025-0071.pdf",
+      "sha256": "b73a654e556cd95ff98bc9252d1e19ffd57fe5adee696744b1095d2bcf7cffc9"
+    },
+    {
+      "doc_id": "INC-2026-0004",
+      "title": "Salary Day Transfer Failures - Connection Pool Exhaustion Recurrence",
+      "department": "payments",
+      "document_type": "incident",
+      "access_level": "internal",
+      "created_date": "2026-01-29",
+      "owner": "Ruwan Silva (Payments SRE Lead)",
+      "tags": [
+        "payment-gateway",
+        "database",
+        "connection-pool",
+        "salary-day"
+      ],
+      "attributes": {
+        "service": "payment-gateway",
+        "severity": "SEV2",
+        "duration_minutes": 41,
+        "root_cause_category": "connection_pool_exhaustion",
+        "incident_date": "2026-01-26"
+      },
+      "file": "incident/INC-2026-0004.pdf",
+      "sha256": "add3efdbf57f837043ddbed23e4cac5f70b8a4811512703674d8aee457856c3c"
+    },
+    {
+      "doc_id": "INC-2026-0015",
+      "title": "Instant Payments Partial Outage - New NorthGate Endpoint Certificate Expired",
+      "department": "payments",
+      "document_type": "incident",
+      "access_level": "internal",
+      "created_date": "2026-03-12",
+      "owner": "Nadia Perera (Head of Payments Engineering)",
+      "tags": [
+        "instant-payments",
+        "tls",
+        "certificate",
+        "northgate"
+      ],
+      "attributes": {
+        "service": "instant-payments-hub",
+        "severity": "SEV1",
+        "duration_minutes": 67,
+        "root_cause_category": "tls_certificate_expiry",
+        "incident_date": "2026-03-09"
+      },
+      "file": "incident/INC-2026-0015.pdf",
+      "sha256": "aed4c25be7dc8f7a11fc9e4b461de304e84fe0e1a9b36ec2ef4a5f1b9704bbf8"
+    },
+    {
+      "doc_id": "INC-2026-0019",
+      "title": "Mobile Banking Login Failures - Token Signing Key Rotation",
+      "department": "digital_channels",
+      "document_type": "incident",
+      "access_level": "internal",
+      "created_date": "2026-04-08",
+      "owner": "Liam O'Connor (Mobile Platform Lead)",
+      "tags": [
+        "mobile-banking",
+        "identity",
+        "key-rotation",
+        "login"
+      ],
+      "attributes": {
+        "service": "identity-service",
+        "severity": "SEV2",
+        "duration_minutes": 33,
+        "root_cause_category": "key_rotation",
+        "incident_date": "2026-04-06"
+      },
+      "file": "incident/INC-2026-0019.pdf",
+      "sha256": "724ecb58c83bb8b693d6b3fbbdad7fb7fca1efb25e06a65b2080e74e191cac2e"
+    },
+    {
+      "doc_id": "INC-2026-0022",
+      "title": "Card Authorisation Degradation - CardNet Timeouts and Retry Storm",
+      "department": "cards",
+      "document_type": "incident",
+      "access_level": "internal",
+      "created_date": "2026-05-04",
+      "owner": "Mei Lin (Cards Product Manager)",
+      "tags": [
+        "card-authorisation",
+        "cardnet",
+        "third-party",
+        "timeout",
+        "retry-storm"
+      ],
+      "attributes": {
+        "service": "card-auth-service",
+        "severity": "SEV1",
+        "duration_minutes": 58,
+        "root_cause_category": "third_party_timeout",
+        "incident_date": "2026-04-30"
+      },
+      "file": "incident/INC-2026-0022.pdf",
+      "sha256": "30329c5f02d233e9f20c2797017084caa3d72398dc3091ea4d4647b4013e07a3"
+    },
+    {
+      "doc_id": "INC-2026-0030",
+      "title": "Payment Gateway Slowdown - Slow Core Banking Query Held Pool Connections",
+      "department": "payments",
+      "document_type": "incident",
+      "access_level": "internal",
+      "created_date": "2026-06-29",
+      "owner": "Ruwan Silva (Payments SRE Lead)",
+      "tags": [
+        "payment-gateway",
+        "core-banking",
+        "connection-pool",
+        "slow-query"
+      ],
+      "attributes": {
+        "service": "payment-gateway",
+        "severity": "SEV2",
+        "duration_minutes": 47,
+        "root_cause_category": "connection_pool_exhaustion",
+        "incident_date": "2026-06-25"
+      },
+      "file": "incident/INC-2026-0030.pdf",
+      "sha256": "c56ea7ba9312d2ebcc11297918533bfb8fa0afc4168f30b81e5558e178327f4e"
+    },
+    {
+      "doc_id": "INC-2026-0038",
+      "title": "Instant Payments Outage - DNS Misconfiguration After Network Change",
+      "department": "payments",
+      "document_type": "incident",
+      "access_level": "internal",
+      "created_date": "2026-08-14",
+      "owner": "Kenji Watanabe (Infrastructure Lead)",
+      "tags": [
+        "instant-payments",
+        "dns",
+        "network",
+        "change-management"
+      ],
+      "attributes": {
+        "service": "instant-payments-hub",
+        "severity": "SEV2",
+        "duration_minutes": 29,
+        "root_cause_category": "dns_misconfiguration",
+        "incident_date": "2026-08-12"
+      },
+      "file": "incident/INC-2026-0038.pdf",
+      "sha256": "d71b800365e8b7797bafee8dc81123e37b3bcda0d6e07b01b22324cb57c53588"
+    },
+    {
+      "doc_id": "INC-2026-0044",
+      "title": "Fraud Screening Bypass Risk - Expired Internal Certificate Between Gateway and Fraud Scoring",
+      "department": "payments",
+      "document_type": "incident",
+      "access_level": "confidential",
+      "created_date": "2026-10-05",
+      "owner": "Aisha Khan (CISO)",
+      "tags": [
+        "payment-gateway",
+        "fraud-scoring",
+        "tls",
+        "certificate",
+        "security"
+      ],
+      "attributes": {
+        "service": "payment-gateway",
+        "severity": "SEV1",
+        "duration_minutes": 84,
+        "root_cause_category": "tls_certificate_expiry",
+        "incident_date": "2026-09-30"
+      },
+      "file": "incident/INC-2026-0044.pdf",
+      "sha256": "b86566ceecddcac43a37f91059ab2e49e7019861d90447f66fe161d457cf8b39"
+    },
+    {
+      "doc_id": "INC-2026-0047",
+      "title": "Internet Banking Slowness - CDN Cache Misconfiguration",
+      "department": "digital_channels",
+      "document_type": "incident",
+      "access_level": "internal",
+      "created_date": "2026-10-20",
+      "owner": "Liam O'Connor (Mobile Platform Lead)",
+      "tags": [
+        "internet-banking",
+        "cdn",
+        "configuration"
+      ],
+      "attributes": {
+        "service": "internet-banking-web",
+        "severity": "SEV3",
+        "duration_minutes": 190,
+        "root_cause_category": "cdn_misconfiguration",
+        "incident_date": "2026-10-17"
+      },
+      "file": "incident/INC-2026-0047.pdf",
+      "sha256": "8833887698817f3cee951e7ecef45336ac09a1af64427cbdd5c14868f49209df"
+    },
+    {
+      "doc_id": "INC-2026-0051",
+      "title": "Payment Routing Failure - Feature Flag Sent Payments to Deprecated Endpoint",
+      "department": "payments",
+      "document_type": "incident",
+      "access_level": "internal",
+      "created_date": "2026-11-02",
+      "owner": "Nadia Perera (Head of Payments Engineering)",
+      "tags": [
+        "payment-gateway",
+        "feature-flag",
+        "configuration",
+        "change-management"
+      ],
+      "attributes": {
+        "service": "payment-gateway",
+        "severity": "SEV2",
+        "duration_minutes": 26,
+        "root_cause_category": "configuration_error",
+        "incident_date": "2026-10-29"
+      },
+      "file": "incident/INC-2026-0051.pdf",
+      "sha256": "048c1a2ff0e65f1bd54575fd0d7dfbdb9b7f563ef0a98861b4b7d5877b166854"
+    },
+    {
+      "doc_id": "MTG-ARB-2026-05",
+      "title": "Architecture Review Board - May 2026",
+      "department": "technology",
+      "document_type": "meeting_notes",
+      "access_level": "confidential",
+      "created_date": "2026-05-21",
+      "owner": "Daniel Okafor (Chief Architect)",
+      "tags": [
+        "architecture",
+        "review",
+        "meeting"
+      ],
+      "attributes": {},
+      "file": "meeting_notes/MTG-ARB-2026-05.pdf",
+      "sha256": "f2f89c50a409b2214e3388a95adc45734722f303b79c96e9675ac24181e08fb6"
+    },
+    {
+      "doc_id": "MTG-PAY-2026-03",
+      "title": "NorthGate Vendor Integration Notes - ISO 20022 Endpoint",
+      "department": "payments",
+      "document_type": "meeting_notes",
+      "access_level": "internal",
+      "created_date": "2026-03-03",
+      "owner": "Nadia Perera (Head of Payments Engineering)",
+      "tags": [
+        "northgate",
+        "vendor",
+        "integration",
+        "meeting"
+      ],
+      "attributes": {},
+      "file": "meeting_notes/MTG-PAY-2026-03.pdf",
+      "sha256": "15206b92d2944d1068f2163034419f4b4dbd7e2d0dbd82eddc064331621e897b"
+    },
+    {
+      "doc_id": "MTG-PAY-2026-07",
+      "title": "Payments Operations Weekly - 7 July 2026",
+      "department": "payments",
+      "document_type": "meeting_notes",
+      "access_level": "internal",
+      "created_date": "2026-07-07",
+      "owner": "Ruwan Silva (Payments SRE Lead)",
+      "tags": [
+        "payments",
+        "operations",
+        "meeting"
+      ],
+      "attributes": {},
+      "file": "meeting_notes/MTG-PAY-2026-07.pdf",
+      "sha256": "c520ce7d957bb5ace0bef1a48db8d00a114433ac5dbd601530abd9b415b045bf"
+    },
+    {
+      "doc_id": "MTG-RSK-2026-Q3",
+      "title": "Board Risk Committee - Q3 2026 Technology Risk Update",
+      "department": "risk_compliance",
+      "document_type": "meeting_notes",
+      "access_level": "restricted",
+      "created_date": "2026-10-28",
+      "owner": "Sofia Martins (Risk and Compliance Manager)",
+      "tags": [
+        "risk",
+        "board",
+        "technology-risk",
+        "meeting"
+      ],
+      "attributes": {},
+      "file": "meeting_notes/MTG-RSK-2026-Q3.pdf",
+      "sha256": "9379f9f197c9f463e363061e72f4832ab30a675dbf70fa6e63f250b021c460ea"
+    },
+    {
+      "doc_id": "MTG-SEC-2026-09",
+      "title": "Security Steering Committee - September 2026",
+      "department": "security",
+      "document_type": "meeting_notes",
+      "access_level": "restricted",
+      "created_date": "2026-09-24",
+      "owner": "Aisha Khan (CISO)",
+      "tags": [
+        "security",
+        "steering-committee",
+        "meeting"
+      ],
+      "attributes": {},
+      "file": "meeting_notes/MTG-SEC-2026-09.pdf",
+      "sha256": "62fb5d9ec0ab85e2963e9ef7291373834ce622b8bb377cd56e4b26d6fb7ed5ac"
+    },
+    {
+      "doc_id": "MTG-TEC-2026-Q3",
+      "title": "Post-Incident Review Board - Q3 2026 Summary",
+      "department": "technology",
+      "document_type": "meeting_notes",
+      "access_level": "internal",
+      "created_date": "2026-10-10",
+      "owner": "Marco Rossi (Incident Manager)",
+      "tags": [
+        "incident-management",
+        "review",
+        "meeting"
+      ],
+      "attributes": {},
+      "file": "meeting_notes/MTG-TEC-2026-Q3.pdf",
+      "sha256": "059e3851cfd2017448d92cb65cc090c0de218c33e3bc584de2c830383b4d7c05"
+    },
+    {
+      "doc_id": "POL-CUS-001",
+      "title": "Customer Complaint Handling Policy",
+      "department": "risk_compliance",
+      "document_type": "policy",
+      "access_level": "public",
+      "created_date": "2025-01-15",
+      "owner": "Sofia Martins (Risk and Compliance Manager)",
+      "tags": [
+        "customer",
+        "complaints",
+        "compliance"
+      ],
+      "attributes": {},
+      "file": "policy/POL-CUS-001.pdf",
+      "sha256": "2deaedf8bbc5ba4c9cbe27cc7876b281e25a1eed849c950cf3d4b58476cb1aea"
+    },
+    {
+      "doc_id": "POL-HR-001",
+      "title": "Remote and Hybrid Work Policy",
+      "department": "hr",
+      "document_type": "policy",
+      "access_level": "internal",
+      "created_date": "2025-06-01",
+      "owner": "Priya Nair (HR Business Partner)",
+      "tags": [
+        "hr",
+        "remote-work"
+      ],
+      "attributes": {},
+      "file": "policy/POL-HR-001.pdf",
+      "sha256": "e8a21a2b0f273e607a8bed5b2abcd80f7dc0ff175361b375b1f91d09badb5376"
+    },
+    {
+      "doc_id": "POL-OPS-001",
+      "title": "Incident Management Policy",
+      "department": "technology",
+      "document_type": "policy",
+      "access_level": "internal",
+      "created_date": "2025-04-10",
+      "owner": "Marco Rossi (Incident Manager)",
+      "tags": [
+        "incident-management",
+        "operations"
+      ],
+      "attributes": {},
+      "file": "policy/POL-OPS-001.pdf",
+      "sha256": "3c01cc0ae1076920dc42989bd08bb43db6d36fb6f6703e1da810394a0f5cf349"
+    },
+    {
+      "doc_id": "POL-OPS-002",
+      "title": "Change Management Policy",
+      "department": "technology",
+      "document_type": "policy",
+      "access_level": "internal",
+      "created_date": "2025-04-10",
+      "owner": "Kenji Watanabe (Infrastructure Lead)",
+      "tags": [
+        "change-management",
+        "operations"
+      ],
+      "attributes": {},
+      "file": "policy/POL-OPS-002.pdf",
+      "sha256": "d269a2b1dc77b7d05f307833c144c92718f9423c8dfce7ae6f566cb61844502b"
+    },
+    {
+      "doc_id": "POL-RSK-001",
+      "title": "Anti-Money Laundering and Know Your Customer Policy",
+      "department": "risk_compliance",
+      "document_type": "policy",
+      "access_level": "confidential",
+      "created_date": "2025-03-20",
+      "owner": "Sofia Martins (Risk and Compliance Manager)",
+      "tags": [
+        "aml",
+        "kyc",
+        "compliance",
+        "risk"
+      ],
+      "attributes": {},
+      "file": "policy/POL-RSK-001.pdf",
+      "sha256": "df44b015f8f7be212e0d31240622fdb1a7d38ea2d795f9f5a85cfff33b061d04"
+    },
+    {
+      "doc_id": "POL-RSK-002",
+      "title": "Business Continuity and Disaster Recovery Policy",
+      "department": "risk_compliance",
+      "document_type": "policy",
+      "access_level": "confidential",
+      "created_date": "2025-05-05",
+      "owner": "Sofia Martins (Risk and Compliance Manager)",
+      "tags": [
+        "business-continuity",
+        "disaster-recovery",
+        "resilience"
+      ],
+      "attributes": {},
+      "file": "policy/POL-RSK-002.pdf",
+      "sha256": "f0fc2cf7772f18aa618ebe5163051917d1cb0241f7d65406e17bae5580ccf542"
+    },
+    {
+      "doc_id": "POL-SEC-001",
+      "title": "Information Security Policy",
+      "department": "security",
+      "document_type": "policy",
+      "access_level": "internal",
+      "created_date": "2025-02-01",
+      "owner": "Aisha Khan (CISO)",
+      "tags": [
+        "security",
+        "governance"
+      ],
+      "attributes": {},
+      "file": "policy/POL-SEC-001.pdf",
+      "sha256": "803ce496ecf3534470badc983919a98ffc1adc954d8fde7c5d68bdfcb6e30288"
+    },
+    {
+      "doc_id": "POL-SEC-002",
+      "title": "Data Classification and Handling Policy",
+      "department": "security",
+      "document_type": "policy",
+      "access_level": "internal",
+      "created_date": "2025-02-01",
+      "owner": "Aisha Khan (CISO)",
+      "tags": [
+        "security",
+        "data-classification",
+        "data-handling"
+      ],
+      "attributes": {},
+      "file": "policy/POL-SEC-002.pdf",
+      "sha256": "3fa0aadb53ab112bc1f580325db4613dffa50f7f65357ca00a9fc4948c19eed8"
+    },
+    {
+      "doc_id": "POL-SEC-003",
+      "title": "Identity and Access Management Standard",
+      "department": "security",
+      "document_type": "policy",
+      "access_level": "internal",
+      "created_date": "2025-07-15",
+      "owner": "Aisha Khan (CISO)",
+      "tags": [
+        "security",
+        "identity",
+        "access-management",
+        "passwords"
+      ],
+      "attributes": {},
+      "file": "policy/POL-SEC-003.pdf",
+      "sha256": "699882cc40fc09e2a78ce3fb509d317a6f1f9d5ff1eaa4dad8c688355a1a98e6"
+    },
+    {
+      "doc_id": "PRD-CRD-001",
+      "title": "Product Specification - Virtual Cards",
+      "department": "cards",
+      "document_type": "product_spec",
+      "access_level": "internal",
+      "created_date": "2026-02-10",
+      "owner": "Mei Lin (Cards Product Manager)",
+      "tags": [
+        "cards",
+        "virtual-cards",
+        "product"
+      ],
+      "attributes": {},
+      "file": "product_spec/PRD-CRD-001.pdf",
+      "sha256": "e2dc8f678b91361c62dcacf01c134dd2b6666dfd1e4e409aecfc40f7266a9c51"
+    },
+    {
+      "doc_id": "PRD-DIG-001",
+      "title": "Product Specification - Savings Goals",
+      "department": "digital_channels",
+      "document_type": "product_spec",
+      "access_level": "public",
+      "created_date": "2025-05-12",
+      "owner": "Liam O'Connor (Mobile Platform Lead)",
+      "tags": [
+        "savings",
+        "mobile-banking",
+        "product"
+      ],
+      "attributes": {},
+      "file": "product_spec/PRD-DIG-001.pdf",
+      "sha256": "8358bdb52bb98165ebddd1b2bf0a7d86675e151b1a13c9b3dbacb792d03ce352"
+    },
+    {
+      "doc_id": "PRD-DIG-002",
+      "title": "Product Specification - Mobile Banking Release 5",
+      "department": "digital_channels",
+      "document_type": "product_spec",
+      "access_level": "internal",
+      "created_date": "2026-06-15",
+      "owner": "Liam O'Connor (Mobile Platform Lead)",
+      "tags": [
+        "mobile-banking",
+        "product",
+        "release"
+      ],
+      "attributes": {},
+      "file": "product_spec/PRD-DIG-002.pdf",
+      "sha256": "95929125ebd7ac704081f59cbf6ec6d00cc8e58b6c5d06a85d5528b726c2d451"
+    },
+    {
+      "doc_id": "PRD-PAY-001",
+      "title": "Product Specification - Instant Payments (Helix Instant)",
+      "department": "payments",
+      "document_type": "product_spec",
+      "access_level": "internal",
+      "created_date": "2025-07-01",
+      "owner": "Nadia Perera (Head of Payments Engineering)",
+      "tags": [
+        "instant-payments",
+        "product",
+        "northgate"
+      ],
+      "attributes": {},
+      "file": "product_spec/PRD-PAY-001.pdf",
+      "sha256": "4cab6d52a22780c73f0b12a08c58d8cd09945f01dd0cd2218b5263fb0e59f860"
+    },
+    {
+      "doc_id": "PRD-RSK-001",
+      "title": "Product Specification - Fraud Scoring v2",
+      "department": "risk_compliance",
+      "document_type": "product_spec",
+      "access_level": "confidential",
+      "created_date": "2026-03-01",
+      "owner": "Fatima Rahman (Fraud Analytics Lead)",
+      "tags": [
+        "fraud",
+        "fraud-scoring",
+        "machine-learning"
+      ],
+      "attributes": {},
+      "file": "product_spec/PRD-RSK-001.pdf",
+      "sha256": "452c9f4a807be15263c2171cd683ce2e3aad64453628d591a9b2d628da76ffdd"
+    },
+    {
+      "doc_id": "RBK-CBS-001",
+      "title": "Runbook - Payments Database Primary Failover",
+      "department": "core_banking",
+      "document_type": "runbook",
+      "access_level": "confidential",
+      "created_date": "2025-11-25",
+      "owner": "Tharindu Jayasinghe (Core Banking Lead)",
+      "tags": [
+        "database",
+        "failover",
+        "payments-db",
+        "runbook"
+      ],
+      "attributes": {},
+      "file": "runbook/RBK-CBS-001.pdf",
+      "sha256": "babf27ee8271a73f75542dc24d185bd9c9abd20b799620fcc1e5dfc1b7548984"
+    },
+    {
+      "doc_id": "RBK-CRD-001",
+      "title": "Runbook - Card Authorisation Failover to Standby Processor",
+      "department": "cards",
+      "document_type": "runbook",
+      "access_level": "confidential",
+      "created_date": "2026-05-20",
+      "owner": "Mei Lin (Cards Product Manager)",
+      "tags": [
+        "cards",
+        "card-authorisation",
+        "failover",
+        "cardnet",
+        "runbook"
+      ],
+      "attributes": {},
+      "file": "runbook/RBK-CRD-001.pdf",
+      "sha256": "873cd4b081ace198df38502e95e4e02c2a3dc02b47b7d6ca646c26061ad6be0c"
+    },
+    {
+      "doc_id": "RBK-DIG-001",
+      "title": "Runbook - Mobile Banking Login Failures",
+      "department": "digital_channels",
+      "document_type": "runbook",
+      "access_level": "internal",
+      "created_date": "2026-04-15",
+      "owner": "Liam O'Connor (Mobile Platform Lead)",
+      "tags": [
+        "mobile-banking",
+        "login",
+        "identity",
+        "runbook"
+      ],
+      "attributes": {},
+      "file": "runbook/RBK-DIG-001.pdf",
+      "sha256": "53c17231202aad4466f3b1398a79c29a3be5db47f0330e04657afeabddb94de7"
+    },
+    {
+      "doc_id": "RBK-PAY-001",
+      "title": "Runbook - Payment Gateway Database Connection Pool Exhaustion",
+      "department": "payments",
+      "document_type": "runbook",
+      "access_level": "internal",
+      "created_date": "2026-02-02",
+      "owner": "Ruwan Silva (Payments SRE Lead)",
+      "tags": [
+        "payment-gateway",
+        "connection-pool",
+        "database",
+        "runbook"
+      ],
+      "attributes": {},
+      "file": "runbook/RBK-PAY-001.pdf",
+      "sha256": "c85e56f38283200345a678f49e3f0eac68e8ce23cf311be85aef6075bb782738"
+    },
+    {
+      "doc_id": "RBK-SEC-001",
+      "title": "Runbook - TLS Certificate Rotation for Partner and Internal Connections",
+      "department": "security",
+      "document_type": "runbook",
+      "access_level": "internal",
+      "created_date": "2026-03-20",
+      "owner": "Security Engineering",
+      "tags": [
+        "tls",
+        "certificate",
+        "rotation",
+        "runbook",
+        "northgate"
+      ],
+      "attributes": {},
+      "file": "runbook/RBK-SEC-001.pdf",
+      "sha256": "6518b4471856126774a44a347ec656f70596bf80bf03ce6cfeff91a7abefa386"
+    },
+    {
+      "doc_id": "RBK-TEC-001",
+      "title": "Runbook - Disaster Recovery Site Failover",
+      "department": "technology",
+      "document_type": "runbook",
+      "access_level": "restricted",
+      "created_date": "2025-10-20",
+      "owner": "Kenji Watanabe (Infrastructure Lead)",
+      "tags": [
+        "disaster-recovery",
+        "failover",
+        "runbook"
+      ],
+      "attributes": {},
+      "file": "runbook/RBK-TEC-001.pdf",
+      "sha256": "cc5b9dbb98189e0885273ef15e4ee33f3bbb96eb81bbf85379d327f0dbdf378e"
+    }
+  ]
+}
