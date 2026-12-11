@@ -30,7 +30,16 @@ from bank_assistant.config import Settings
 
 _SECRET_KEY = re.compile(r"(api[_-]?key|token|secret|password|authorization|cookie)", re.IGNORECASE)
 _REDACTED = "***redacted***"
-_NOISY_LOGGERS = ("httpx", "httpcore", "urllib3", "google_genai", "openai", "anthropic")
+_NOISY_LOGGERS = (
+    "httpx",
+    "httpx2",
+    "httpcore",
+    "urllib3",
+    "google_genai",
+    "openai",
+    "anthropic",
+    "pinecone",
+)
 
 
 def _redact(value: Any) -> Any:
