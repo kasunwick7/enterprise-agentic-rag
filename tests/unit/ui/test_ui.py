@@ -1,0 +1,268 @@
+"""UI: the activity reducer, the API client, and a smoke test of the Streamlit script."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from bank_assistant.ui.activity import ActivityPanel, describe_filters
+from bank_assistant.ui.client import ApiClient, ApiError
+from bank_assistant.ui.render import safe
+
+APP = Path(__file__).parents[3] / "src" / "bank_assistant" / "ui" / "app.py"
+
+
+def activity(
+    kind: str, node: str, message: str, status: str = "info", **data: Any
+) -> dict[str, Any]:
+    return {
+        "event": "activity",
+        "kind": kind,
+        "node": node,
+        "status": status,
+        "message": message,
+        "data": data,
+    }
+
+
+TURN: list[dict[str, Any]] = [
+    activity("node", "begin_turn", "Load conversation memory started", "started"),
+    activity("memory", "begin_turn", "Conversation loaded: 0 earlier messages"),
+    activity("node", "begin_turn", "finished", "completed", duration_ms=1.2),
+    activity("node", "supervisor", "Supervisor started", "started"),
+    activity(
+        "routing",
+        "supervisor",
+        "Intent: knowledge. Search incidents.",
+        "completed",
+        intent="knowledge",
+    ),
+    activity("node", "supervisor", "finished", "completed", duration_ms=1500.0),
+    activity("node", "retrieval_agent", "started", "started"),
+    activity(
+        "retrieval",
+        "retrieval_agent",
+        "Searching (2 queries)",
+        "started",
+        queries=["pool", "salary day"],
+    ),
+    activity(
+        "retrieval",
+        "retrieval_agent",
+        '"pool": 6 hits',
+        hits=6,
+        top_docs=["INC-2026-0004"],
+        best_rerank=0.98,
+    ),
+    activity(
+        "retrieval",
+        "retrieval_agent",
+        '"salary day": failed (timeout)',
+        "failed",
+        hits=0,
+        error="timeout",
+    ),
+    {"event": "token", "text": "Pool "},
+    activity(
+        "validation",
+        "response_agent",
+        "Citations checked: 1 valid, 0 pointing to no source",
+        "completed",
+    ),
+    {"event": "final", "message": "Pool [1].", "intent": "knowledge", "answer": {}},
+]
+
+
+def test_activity_panel_folds_a_turn() -> None:
+    panel = ActivityPanel()
+    for event in TURN[:7]:
+        panel.apply(event)
+    assert panel.state == "running"
+    assert panel.active_node == "retrieval_agent"
+    for event in TURN[7:]:
+        panel.apply(event)
+    assert panel.state == "completed"
+    assert panel.active_node is None
+    assert [(r.node, r.status) for r in panel.timeline] == [
+        ("begin_turn", "completed"),
+        ("supervisor", "completed"),
+        ("retrieval_agent", "started"),
+    ]
+    assert panel.timeline[1].duration_ms == 1500.0
+    assert panel.intent == "knowledge"
+    pool, salary = panel.searches
+    assert (pool.hits, pool.top_docs, pool.best_rerank) == (6, ["INC-2026-0004"], 0.98)
+    assert salary.error == "timeout"
+    assert panel.validation == [
+        ("completed", "Citations checked: 1 valid, 0 pointing to no source")
+    ]
+    assert panel.tokens == 1
+    assert panel.memory == ["Conversation loaded: 0 earlier messages"]
+
+
+def test_panel_snapshot_round_trips() -> None:
+    panel = ActivityPanel()
+    for event in TURN:
+        panel.apply(event)
+    assert ActivityPanel.from_snapshot(json.loads(json.dumps(panel.snapshot()))) == panel
+
+
+def test_error_event_marks_the_run_failed() -> None:
+    panel = ActivityPanel()
+    panel.apply({"event": "error", "message": "Search is unavailable."})
+    assert panel.state == "failed"
+    assert panel.errors == ["Search is unavailable."]
+
+
+def test_filters_are_described_in_plain_words() -> None:
+    flt = {
+        "$and": [
+            {"department": {"$in": ["payments", "risk_compliance"]}},
+            {"document_type": {"$in": ["incident"]}},
+            {"created_ts": {"$gte": 1765411200}},
+            {"created_ts": {"$lt": 1797033600}},
+        ]
+    }
+    assert describe_filters(flt) == (
+        "department: payments, risk_compliance · type: incident · "
+        "created from 2025-12-11 · created to 2026-12-11"
+    )
+    assert describe_filters(None) == ""
+
+
+def test_dollar_signs_are_escaped_for_streamlit_markdown() -> None:
+    assert safe("costs $5 and $in") == r"costs \$5 and \$in"
+
+
+# --- client ---------------------------------------------------------------------------------------
+
+
+def _sse(*events: tuple[str, dict[str, Any]]) -> bytes:
+    lines = [": keep-alive\n"]
+    for i, (name, data) in enumerate(events, start=1):
+        lines.append(f"event: {name}\nid: {i}\ndata: {json.dumps(data)}\n\n")
+    return "".join(lines).encode()
+
+
+def make_client(handler: Any) -> ApiClient:
+    return ApiClient("http://api", transport=httpx.MockTransport(handler))
+
+
+def test_client_streams_sse_events_with_auth() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        body = _sse(
+            ("token", {"type": "token", "text": "Hi"}),
+            ("final", {"type": "final", "message": "Hi"}),
+        )
+        return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+
+    events = list(make_client(handler).stream_chat("tok", "c-1", "hello"))
+    assert [e["event"] for e in events] == ["token", "final"]
+    assert events[0]["text"] == "Hi"
+    assert seen[0].headers["authorization"] == "Bearer tok"
+    assert json.loads(seen[0].content) == {"message": "hello", "thread_id": "c-1"}
+
+
+def test_client_turns_problem_responses_into_api_errors() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        problem = {"code": "conflict", "detail": "I'm still answering.", "retryable": True}
+        return httpx.Response(
+            409, json=problem, headers={"content-type": "application/problem+json"}
+        )
+
+    with pytest.raises(ApiError) as info:
+        list(make_client(handler).stream_chat("tok", "c-1", "hello"))
+    assert (info.value.status, info.value.code, info.value.message) == (
+        409,
+        "conflict",
+        "I'm still answering.",
+    )
+    with pytest.raises(ApiError):
+        make_client(handler).me("tok")
+
+
+def test_client_reports_an_unreachable_api() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    client = make_client(handler)
+    with pytest.raises(ApiError) as info:
+        client.me("tok")
+    assert info.value.code == "api_unreachable"
+    assert client.health()["status"] == "unreachable"
+
+
+# --- the Streamlit script ----------------------------------------------------------------------
+
+
+class FakeApi:
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    def health(self) -> dict[str, Any]:
+        return {"status": "ok", "checks": {}}
+
+    def me(self, token: str) -> dict[str, Any]:
+        return {
+            "display_name": "Mei Lin",
+            "role": "viewer",
+            "clearance": "internal",
+            "permissions": ["chat", "knowledge_search"],
+        }
+
+    def history(self, token: str, thread_id: str) -> list[dict[str, Any]]:
+        return []
+
+    def delete_thread(self, token: str, thread_id: str) -> None: ...
+
+    def stream_chat(self, token: str, thread_id: str, message: str) -> Iterator[dict[str, Any]]:
+        self.prompts.append(message)
+        yield from TURN[:-1]
+        yield {
+            "event": "final",
+            "message": "Transfers fail because the pool is exhausted [1].",
+            "intent": "knowledge",
+            "answer": {
+                "citations": [
+                    {
+                        "marker": 1,
+                        "doc_id": "INC-2026-0004",
+                        "title": "Salary Day Transfer Failures",
+                        "section": "Root Cause",
+                        "pages": "1",
+                        "access_level": "internal",
+                    }
+                ],
+                "notes": [],
+                "unknown_markers": [],
+            },
+        }
+
+
+def test_streamlit_app_signs_in_and_answers_with_sources() -> None:
+    api = FakeApi()
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.session_state["client_override"] = api
+    at.run()
+    assert at.button[0].label == "Sign in"
+    at.button[0].click().run()
+    assert not at.exception
+    assert any("Mei Lin" in m.value for m in at.sidebar.markdown)
+
+    at.chat_input[0].set_value("Why do transfers fail on salary day?").run()
+    assert not at.exception
+    assert api.prompts == ["Why do transfers fail on salary day?"]
+    text = " ".join(m.value for m in at.markdown)
+    assert "Transfers fail because the pool is exhausted [1]." in text
+    assert "INC-2026-0004" in text  # the source listing
+    assert "Retrieval agent" in text  # the activity panel's execution timeline
+    assert "Citations checked" in text

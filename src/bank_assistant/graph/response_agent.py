@@ -102,6 +102,15 @@ class ResponseAgent:
         answer.notes = notes
         answer.degraded = bool(notes)
         emit(
+            ActivityKind.VALIDATION,
+            NODE,
+            f"Citations checked: {len(answer.citations)} valid, "
+            f"{len(answer.unknown_markers)} pointing to no source",
+            "failed" if answer.unknown_markers else "completed",
+            valid=len(answer.citations),
+            unknown=answer.unknown_markers,
+        )
+        emit(
             ActivityKind.RESPONSE,
             NODE,
             f"Draft answer ready with {len(answer.citations)} citations",

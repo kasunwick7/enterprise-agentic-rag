@@ -46,5 +46,11 @@ def test_tracing_requires_langsmith_key(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_json_logs_default_to_prod_only() -> None:
-    assert Settings(_env_file=None, environment="prod").use_json_logs  # type: ignore[call-arg]
+    prod = Settings(_env_file=None, environment="prod", auth={"provider": "keycloak"})  # type: ignore[call-arg]
+    assert prod.use_json_logs
     assert not Settings(_env_file=None, environment="dev").use_json_logs  # type: ignore[call-arg]
+
+
+def test_hard_coded_users_are_refused_in_production() -> None:
+    with pytest.raises(ValidationError, match="static auth provider"):
+        Settings(_env_file=None, environment="prod")  # type: ignore[call-arg]

@@ -5,8 +5,8 @@ orchestration over hybrid RAG in Pinecone, with FastAPI, Streamlit, MCP tools, R
 and LangSmith tracing. LLM providers (Gemini, OpenAI, Anthropic, Ollama) are swappable by
 configuration.
 
-> Status: **Phase 3 — LangGraph agents** (supervisor, retrieval and response agents, conversation
-> memory, LangSmith tracing) on top of PDF ingestion and hybrid retrieval in Pinecone.
+> Status: **Phase 4 — API and UI** (FastAPI with SSE streaming, Streamlit chat with a live agent
+> activity panel) on top of the LangGraph agents, hybrid retrieval and PDF ingestion.
 > Design decisions live in [`docs/adr/`](docs/adr/README.md).
 
 ## Quickstart
@@ -61,6 +61,28 @@ Retrieval eval (21 cases, document-level, top-6):
 
 See [ADR 005](docs/adr/005-hybrid-retrieval.md) for the design.
 
+## Run the assistant
+
+```bash
+uv run bank-api     # FastAPI on http://127.0.0.1:8000 (OpenAPI docs at /docs)
+uv run bank-ui      # Streamlit on http://localhost:8501, talks to the API
+```
+
+Sign in as a demo user (Mei Lin, viewer · Ruwan Silva, analyst · Aisha Khan, admin). Each answer
+streams in the chat while the **Agent activity** panel shows the active LangGraph node and each
+node's duration, the supervisor's plan, knowledge-search calls with hits and relevance, memory
+updates, citation checks and response status. Sources are listed under every answer.
+
+API: `POST /v1/chat/stream` (SSE: `activity`, `token`, `final`, `error`), `POST /v1/chat`,
+`GET|DELETE /v1/threads/{id}[/messages]`, `GET /v1/me`, `GET /health/live|ready`. Errors are RFC
+9457 problem documents. Authenticate with `Authorization: Bearer <token>` (dev tokens are in
+`config.py`; Keycloak replaces them in Phase 5).
+
+```bash
+curl -N http://127.0.0.1:8000/v1/chat/stream -H "Authorization: Bearer dev-token-ruwan" \
+  -H "Content-Type: application/json" -d '{"message": "INC-2026-0015 action items", "thread_id": "demo"}'
+```
+
 ## Chat (terminal)
 
 ```bash
@@ -99,6 +121,8 @@ src/bank_assistant/
   auth/              principal, roles and the RBAC policy table
   graph/             LangGraph state, supervisor, agents, memory, ChatService, chat CLI
   observability.py   LangSmith tracing setup
+  api/               FastAPI app: routes, SSE, auth dependency, problem errors, middleware
+  ui/                Streamlit app: API client, activity-panel model, rendering
 evals/               evaluation case sets
 tests/
   unit/              offline, fast (fake chat model)

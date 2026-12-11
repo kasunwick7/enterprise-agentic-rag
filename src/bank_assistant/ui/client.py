@@ -1,0 +1,101 @@
+"""HTTP client the Streamlit app uses to talk to the API.
+
+The UI never imports the graph or the retriever: it is a pure API client, exactly like any
+other front end would be. That keeps the UI replaceable and the API the only entry point
+(authentication, rate limits and audit logs all live there).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+import httpx
+from httpx_sse import connect_sse
+
+
+class ApiError(Exception):
+    """A problem response (RFC 9457) or a transport failure, ready to show to the user."""
+
+    def __init__(self, status: int, code: str, message: str, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+        self.retryable = retryable
+
+    @classmethod
+    def from_response(cls, response: httpx.Response) -> ApiError:
+        try:
+            problem = response.json()
+        except ValueError:
+            problem = {}
+        return cls(
+            status=response.status_code,
+            code=str(problem.get("code", "http_error")),
+            message=str(problem.get("detail") or response.reason_phrase or "Request failed"),
+            retryable=bool(problem.get("retryable", response.status_code >= 500)),
+        )
+
+
+class ApiClient:
+    def __init__(
+        self, base_url: str, timeout_s: float = 300.0, transport: httpx.BaseTransport | None = None
+    ) -> None:
+        # Long read timeout: an answer can take a while, and the server sends keep-alive
+        # comments every 15 s, so a silent connection for this long really is dead.
+        timeout = httpx.Timeout(connect=5.0, read=timeout_s, write=10.0, pool=5.0)
+        self._http = httpx.Client(base_url=base_url, timeout=timeout, transport=transport)
+
+    def close(self) -> None:
+        self._http.close()
+
+    def _request(
+        self, method: str, path: str, token: str | None = None, **kw: Any
+    ) -> httpx.Response:
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        try:
+            response = self._http.request(method, path, headers=headers, **kw)
+        except httpx.HTTPError as exc:
+            raise ApiError(
+                0, "api_unreachable", "The assistant service is unreachable.", True
+            ) from exc
+        if response.is_error:
+            raise ApiError.from_response(response)
+        return response
+
+    def health(self) -> dict[str, Any]:
+        try:
+            response = self._http.get("/health/ready")
+        except httpx.HTTPError:
+            return {"status": "unreachable", "checks": {}}
+        body: dict[str, Any] = response.json()
+        return body
+
+    def me(self, token: str) -> dict[str, Any]:
+        body: dict[str, Any] = self._request("GET", "/v1/me", token).json()
+        return body
+
+    def history(self, token: str, thread_id: str) -> list[dict[str, Any]]:
+        body = self._request("GET", f"/v1/threads/{thread_id}/messages", token).json()
+        messages: list[dict[str, Any]] = body["messages"]
+        return messages
+
+    def delete_thread(self, token: str, thread_id: str) -> None:
+        self._request("DELETE", f"/v1/threads/{thread_id}", token)
+
+    def stream_chat(self, token: str, thread_id: str, message: str) -> Iterator[dict[str, Any]]:
+        """Yield the turn's events as dicts (``{"event": "token", "text": ...}``, ...)."""
+        headers = {"Authorization": f"Bearer {token}"}
+        payload = {"message": message, "thread_id": thread_id}
+        try:
+            with connect_sse(
+                self._http, "POST", "/v1/chat/stream", json=payload, headers=headers
+            ) as source:
+                if source.response.is_error:
+                    source.response.read()
+                    raise ApiError.from_response(source.response)
+                for sse in source.iter_sse():
+                    yield {"event": sse.event, **sse.json()}
+        except httpx.HTTPError as exc:
+            raise ApiError(0, "api_unreachable", "Lost connection to the assistant.", True) from exc

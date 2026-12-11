@@ -9,6 +9,22 @@
 **Why SSE over WebSockets:** traffic is one-way server → client; SSE is plain HTTP, proxy-friendly
 and trivially consumed with `httpx` from Streamlit.
 
+**As built (Phase 4):**
+- FastAPI's native SSE (`response_class=EventSourceResponse` on a generator endpoint): keep-alive
+  comments every 15 s and cancellation on client disconnect come built in. Disconnecting cancels
+  the graph run.
+- Four event types on the wire, `activity | token | final | error`, each with a sequence `id`.
+  `activity` carries a `kind` (`node`, `routing`, `retrieval`, `tool`, `memory`, `validation`,
+  `response`, `error`); `node` events come from LangGraph's `tasks` stream mode, so the panel's
+  "active node" and per-node durations are exact.
+- **Validate before streaming.** Once an SSE response starts, its status is 200. Everything that
+  should be a 4xx (body schema, thread id, permission, a turn already running → 409) is checked
+  in a dependency, before the response begins.
+- One turn at a time per conversation (per-thread `asyncio.Lock`; Redis lock when scaled out),
+  and a whole-turn timeout that ends the stream with a `turn_timeout` error event.
+- Not resumable: after a dropped connection the client reloads the conversation from
+  `GET /v1/threads/{id}/messages`. `final` is authoritative; tokens are a draft (ADR 009).
+
 ## Rate limiting
 **Decision:** token bucket per user, stored in **Redis** and updated atomically by a Lua script,
 so limits hold across multiple API replicas. An in-memory implementation backs tests. Capacity

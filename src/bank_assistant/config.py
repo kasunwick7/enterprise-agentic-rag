@@ -187,6 +187,7 @@ class GraphSettings(BaseModel):
     min_rerank_score: float = Field(default=0.05, ge=0.0, le=1.0)
     history_messages: int = Field(default=8, ge=0)  # recent messages shown to the LLMs
     recursion_limit: int = Field(default=30, gt=5)
+    turn_timeout_s: float = Field(default=240.0, gt=0)  # whole turn, all nodes
     supervisor_timeout_s: float = Field(default=60.0, gt=0)
     retrieval_timeout_s: float = Field(default=60.0, gt=0)
     response_timeout_s: float = Field(default=180.0, gt=0)
@@ -200,6 +201,67 @@ class MemorySettings(BaseModel):
     # Summarise older turns once the conversation exceeds this many (estimated) tokens.
     summarize_after_tokens: int = Field(default=3000, gt=200)
     keep_recent_messages: int = Field(default=4, ge=2)
+
+
+class StaticUser(BaseModel):
+    """A hard-coded user for development and tests (ADR 008). Disabled in production."""
+
+    user_id: str
+    username: str
+    display_name: str
+    role: Literal["viewer", "analyst", "admin"]
+    department: str | None = None
+    token: SecretStr
+
+
+def _dev_users() -> list[StaticUser]:
+    # Fictional staff (they also appear in the corpus). Tokens are public dev values: the
+    # static provider is refused outside dev/test (see Settings validator).
+    return [
+        StaticUser(
+            user_id="u-mei",
+            username="mei.lin",
+            display_name="Mei Lin",
+            role="viewer",
+            department="cards",
+            token=SecretStr("dev-token-mei"),
+        ),
+        StaticUser(
+            user_id="u-ruwan",
+            username="ruwan.silva",
+            display_name="Ruwan Silva",
+            role="analyst",
+            department="payments",
+            token=SecretStr("dev-token-ruwan"),
+        ),
+        StaticUser(
+            user_id="u-aisha",
+            username="aisha.khan",
+            display_name="Aisha Khan",
+            role="admin",
+            department="security",
+            token=SecretStr("dev-token-aisha"),
+        ),
+    ]
+
+
+class AuthSettings(BaseModel):
+    provider: Literal["static", "keycloak"] = "static"
+    static_users: list[StaticUser] = Field(default_factory=_dev_users)
+
+
+class ApiSettings(BaseModel):
+    host: str = "127.0.0.1"
+    port: int = Field(default=8000, gt=0, lt=65536)
+    # The Streamlit UI calls the API from its server process, so browsers never call the API
+    # directly and CORS stays closed by default.
+    cors_origins: list[str] = Field(default_factory=list)
+    max_body_bytes: int = Field(default=64_000, gt=1000)
+
+
+class UISettings(BaseModel):
+    api_base_url: str = "http://127.0.0.1:8000"
+    request_timeout_s: float = Field(default=300.0, gt=0)
 
 
 class Settings(BaseSettings):
@@ -236,6 +298,9 @@ class Settings(BaseSettings):
     retrieval: RetrievalSettings = RetrievalSettings()
     graph: GraphSettings = GraphSettings()
     memory: MemorySettings = MemorySettings()
+    auth: AuthSettings = AuthSettings()
+    api: ApiSettings = ApiSettings()
+    ui: UISettings = UISettings()
 
     # --- observability -----------------------------------------------------
     langsmith_api_key: SecretStr | None = None
@@ -254,6 +319,12 @@ class Settings(BaseSettings):
     def _tracing_needs_key(self) -> Self:
         if self.langsmith_tracing and self.langsmith_api_key is None:
             raise ValueError("LANGSMITH_TRACING=true requires LANGSMITH_API_KEY")
+        return self
+
+    @model_validator(mode="after")
+    def _no_static_users_in_prod(self) -> Self:
+        if self.environment is Environment.PROD and self.auth.provider == "static":
+            raise ValueError("the static auth provider (hard-coded users) is for dev/test only")
         return self
 
     @property

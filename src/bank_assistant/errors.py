@@ -81,6 +81,13 @@ class AuthorizationError(AppError):
     default_user_message = "You don't have permission to do that."
 
 
+class ConflictError(AppError):
+    code = "conflict"
+    http_status = 409
+    retryable = True
+    default_user_message = "Another request is already working on this. Please wait for it."
+
+
 class RateLimitExceededError(AppError):
     code = "rate_limited"
     http_status = 429

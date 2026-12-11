@@ -158,7 +158,7 @@ class Supervisor:
         plan = list(state.get("plan", []))
 
         if state.get("intent") is None:  # first visit this turn: make the plan
-            emit(ActivityKind.NODE, NODE, "Planning how to answer", "started")
+            emit(ActivityKind.ROUTING, NODE, "Planning how to answer", "started")
             decision, errors = await self._decide(state, ctx, feedback=None)
             plan = self._to_plan(decision, ctx)
             update = {"intent": decision.intent, "errors": errors}
@@ -172,7 +172,7 @@ class Supervisor:
                     passages=len(previous),
                 )
         elif not plan and self._needs_replan(state):
-            emit(ActivityKind.NODE, NODE, "Evidence is weak, re-planning", "started")
+            emit(ActivityKind.ROUTING, NODE, "Evidence is weak, re-planning", "started")
             decision, errors = await self._decide(state, ctx, feedback=self._feedback(state))
             plan = self._to_plan(decision, ctx)
             update = {"replans": state.get("replans", 0) + 1, "errors": errors}
