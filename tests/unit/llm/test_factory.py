@@ -107,7 +107,7 @@ def test_factory_builds_slot_chain_once_and_caches(settings: Settings) -> None:
     factory = LLMFactory(settings, builder=fake_builder)
     handle = factory.for_slot(ModelSlot.SYNTHESIZER)
     assert factory.for_slot(ModelSlot.SYNTHESIZER) is handle
-    assert built == ["google_genai:gemma-4-31b-it", "google_genai:gemini-3.5-flash-lite"]
+    assert built == ["google_genai:gemini-3.5-flash-lite", "google_genai:gemma-4-31b-it"]
 
 
 def test_validate_all_fails_fast_on_bad_config(settings: Settings) -> None:

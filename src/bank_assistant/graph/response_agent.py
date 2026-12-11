@@ -1,0 +1,179 @@
+"""Response agent: write the grounded answer, with numbered citations, as a streamed draft.
+
+The answer is streamed token by token (LangGraph's ``messages`` stream picks up tokens from the
+``synthesizer`` call). Citations are then resolved from the ``[n]`` markers in the text back to
+the evidence that was shown, so the UI can link every claim to a document, section and page.
+Markers that point at nothing are recorded; the output guard (Phase 8) will act on them.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
+from langgraph.runtime import Runtime
+
+from bank_assistant.config import GraphSettings
+from bank_assistant.errors import LLMOutputError
+from bank_assistant.graph.context import AgentContext
+from bank_assistant.graph.events import ActivityKind, emit
+from bank_assistant.graph.prompts import (
+    ASSISTANT_NAME,
+    RESPONSE_SYSTEM,
+    RESPONSE_USER,
+    answer_message,
+    render_documents,
+    with_sources,
+)
+from bank_assistant.graph.state import AgentState, AnswerInfo, Citation
+from bank_assistant.graph.supervisor import latest_question
+from bank_assistant.llm import ModelHandle
+from bank_assistant.retrieval.hybrid import Evidence
+
+NODE = "response_agent"
+_MARKER = re.compile(r"\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]")  # [2] and [1, 3]
+
+
+def extract_citations(text: str, evidence: Sequence[Evidence]) -> AnswerInfo:
+    used: list[int] = []
+    for match in _MARKER.finditer(text):
+        for n in match.group(1).split(","):
+            if (num := int(n)) not in used:
+                used.append(num)
+    citations, unknown = [], []
+    for n in used:
+        if 1 <= n <= len(evidence):
+            e = evidence[n - 1]
+            pages = (
+                str(e.page_start) if e.page_start == e.page_end else f"{e.page_start}-{e.page_end}"
+            )
+            citations.append(
+                Citation(
+                    marker=n,
+                    chunk_id=e.chunk_id,
+                    doc_id=e.doc_id,
+                    title=e.title,
+                    section=e.section,
+                    pages=pages,
+                    access_level=e.access_level.value,
+                )
+            )
+        else:
+            unknown.append(n)
+    return AnswerInfo(citations=citations, unknown_markers=unknown)
+
+
+def degradation_notes(state: AgentState) -> list[str]:
+    notes: list[str] = []
+    logs = state.get("retrievals", [])
+    errors = state.get("errors", [])
+    if any(r.error for r in logs) or any(e.node == "retrieval_agent" for e in errors):
+        notes.append("Some knowledge-base searches failed, so results may be incomplete.")
+    elif any(r.degraded for r in logs):
+        notes.append("Search ran in a reduced mode, so results may be less precise.")
+    if any(e.node == "supervisor" for e in errors):
+        notes.append("Request planning was unavailable; a direct search was used.")
+    return notes
+
+
+class ResponseAgent:
+    def __init__(self, synthesizer: ModelHandle, settings: GraphSettings, bank_name: str) -> None:
+        self._llm = synthesizer.chat()
+        self.settings = settings
+        self.bank_name = bank_name
+
+    async def __call__(self, state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
+        evidence = state.get("evidence", [])[: self.settings.max_evidence]
+        notes = degradation_notes(state)
+        emit(
+            ActivityKind.RESPONSE,
+            NODE,
+            f"Writing the answer from {len(evidence)} passages",
+            "started",
+            evidence=len(evidence),
+        )
+        reply = await self._llm.ainvoke(self._prompt(state, runtime.context, evidence, notes))
+        text = reply.text.strip()
+        if not text:
+            raise LLMOutputError("synthesizer returned an empty answer")
+
+        answer = extract_citations(text, evidence)
+        answer.notes = notes
+        answer.degraded = bool(notes)
+        emit(
+            ActivityKind.RESPONSE,
+            NODE,
+            f"Draft answer ready with {len(answer.citations)} citations",
+            "completed",
+            citations=[c.doc_id for c in answer.citations],
+            unknown_markers=answer.unknown_markers,
+        )
+        return {
+            "messages": [_stored(text, answer)],
+            "answer": answer,
+            "previous_evidence": list(evidence),
+        }
+
+    def _prompt(
+        self,
+        state: AgentState,
+        ctx: AgentContext,
+        evidence: Sequence[Evidence],
+        notes: list[str],
+    ) -> list[AnyMessage]:
+        p = ctx.principal
+        messages = state.get("messages", [])
+        prompt: list[AnyMessage] = [
+            SystemMessage(
+                RESPONSE_SYSTEM.format(
+                    assistant=ASSISTANT_NAME, bank=self.bank_name, user=p.name, role=p.role.value
+                )
+            )
+        ]
+        if summary := state.get("summary"):
+            prompt.append(SystemMessage(f"Summary of the earlier conversation:\n{summary}"))
+        # Earlier turns as real chat messages (the model handles follow-ups better this way).
+        # Only the final user/assistant text is kept: no evidence or tool chatter from past turns.
+        for m in messages[-(self.settings.history_messages + 1) : -1]:
+            if isinstance(m, HumanMessage):
+                prompt.append(HumanMessage(m.text))
+            elif isinstance(m, AIMessage) and m.text:
+                prompt.append(AIMessage(with_sources(m)))
+        note_text = "".join(f"\nNote: {n}" for n in notes)
+        prompt.append(
+            HumanMessage(
+                RESPONSE_USER.format(
+                    documents=render_documents(evidence),
+                    notes=note_text + "\n" if note_text else "",
+                    question=latest_question(messages),
+                )
+            )
+        )
+        return prompt
+
+
+def fallback_answer(state: AgentState, reason: str) -> AgentState:
+    """Used when the synthesizer fails: still useful, still cited, clearly degraded."""
+    evidence = state.get("evidence", [])[:5]
+    lines = ["I'm sorry, I couldn't generate a full answer right now."]
+    if evidence:
+        lines.append("These documents look most relevant to your question:")
+        seen: set[str] = set()
+        for n, e in enumerate(evidence, start=1):
+            if e.doc_id not in seen:
+                seen.add(e.doc_id)
+                lines.append(f"- [{n}] {e.doc_id}: {e.title} ({e.section})")
+    lines.append("Please try again in a moment.")
+    text = "\n".join(lines)
+    answer = extract_citations(text, evidence)
+    answer.degraded = True
+    answer.notes = [*degradation_notes(state), f"Answer generation failed: {reason}"]
+    return {"messages": [_stored(text, answer)], "answer": answer}
+
+
+def _stored(text: str, answer: AnswerInfo) -> AIMessage:
+    sources = [
+        {"marker": str(c.marker), "doc_id": c.doc_id, "title": c.title} for c in answer.citations
+    ]
+    return answer_message(text, sources, NODE)

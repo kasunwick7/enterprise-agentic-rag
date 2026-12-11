@@ -5,8 +5,8 @@ orchestration over hybrid RAG in Pinecone, with FastAPI, Streamlit, MCP tools, R
 and LangSmith tracing. LLM providers (Gemini, OpenAI, Anthropic, Ollama) are swappable by
 configuration.
 
-> Status: **Phase 2 — hybrid retrieval** (foundations, PDF ingestion into Pinecone, dense + BM25
-> search with fusion, reranking and access control).
+> Status: **Phase 3 — LangGraph agents** (supervisor, retrieval and response agents, conversation
+> memory, LangSmith tracing) on top of PDF ingestion and hybrid retrieval in Pinecone.
 > Design decisions live in [`docs/adr/`](docs/adr/README.md).
 
 ## Quickstart
@@ -61,6 +61,26 @@ Retrieval eval (21 cases, document-level, top-6):
 
 See [ADR 005](docs/adr/005-hybrid-retrieval.md) for the design.
 
+## Chat (terminal)
+
+```bash
+uv run bank-chat --role analyst          # viewer | analyst | admin (dev identities until Phase 5)
+uv run bank-chat --role viewer --quiet   # hide the agent activity feed
+```
+
+```
+START → begin_turn → supervisor ⇄ retrieval_agent
+                          │
+                          ▼
+                    response_agent → [summarize_memory] → END
+```
+
+The supervisor plans once per turn with the `router` model and runs the plan in code, re-planning
+only when evidence is weak. Every node has an error handler, so a failing agent degrades the
+answer (and says so) instead of failing the turn. Conversations persist in
+`data/state/checkpoints.sqlite`. Set `LANGSMITH_TRACING=true` in `.env` to trace every turn.
+See [ADR 004](docs/adr/004-langgraph-supervisor.md) and [ADR 007](docs/adr/007-memory.md).
+
 ## Layout
 
 ```
@@ -76,6 +96,9 @@ src/bank_assistant/
   ingestion/         incremental, crash-safe ingestion pipeline + CLI
   retrieval/         embeddings, BM25, Pinecone adapter, filters, fusion, rerank, hybrid
   evaluation/        retrieval eval (hit@k, recall, MRR, access violations)
+  auth/              principal, roles and the RBAC policy table
+  graph/             LangGraph state, supervisor, agents, memory, ChatService, chat CLI
+  observability.py   LangSmith tracing setup
 evals/               evaluation case sets
 tests/
   unit/              offline, fast (fake chat model)

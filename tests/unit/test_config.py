@@ -8,13 +8,15 @@ from bank_assistant.config import ModelSlot, ModelSpec, Settings, StructuredOutp
 
 def test_default_slots_use_free_tier_models(settings: Settings) -> None:
     assert settings.llm.router.model == "google_genai:gemini-3.5-flash-lite"
-    assert settings.llm.synthesizer.name == "gemma-4-31b-it"
-    assert settings.llm.synthesizer.structured_output is StructuredOutputMethod.JSON_PROMPT
+    assert settings.llm.synthesizer.name == "gemini-3.5-flash-lite"
+    assert settings.llm.synthesizer.structured_output is StructuredOutputMethod.NATIVE
+    gemma = settings.llm.fallbacks[ModelSlot.SYNTHESIZER][0]
+    assert gemma.structured_output is StructuredOutputMethod.JSON_PROMPT
 
 
 def test_chain_is_primary_then_fallbacks(settings: Settings) -> None:
     chain = settings.llm.chain_for(ModelSlot.SYNTHESIZER)
-    assert [s.name for s in chain] == ["gemma-4-31b-it", "gemini-3.5-flash-lite"]
+    assert [s.name for s in chain] == ["gemini-3.5-flash-lite", "gemma-4-31b-it"]
     assert settings.llm.chain_for(ModelSlot.ROUTER) == [settings.llm.router]
 
 

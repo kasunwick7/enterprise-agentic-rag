@@ -32,8 +32,15 @@ outage.
 ## Default model choice (free tier)
 - `router`, `guard`, `worker` → `gemini-3.5-flash-lite`: low latency, native structured output,
   the most generous free quota; these slots run many times per request.
-- `synthesizer` → `gemma-4-31b-it` with `gemini-3.5-flash-lite` as fallback: a larger model for
-  the one call the user actually reads.
+- `synthesizer` → `gemini-3.5-flash-lite`, with `gemma-4-31b-it` as fallback.
+
+  *Revised in Phase 3 from measurements.* The first choice was Gemma 4 31B as primary (a larger
+  model for the one call the user reads). LangSmith traces of live turns showed Gemma taking
+  ~32 s per answer when it succeeded, and failing with `503 UNAVAILABLE` (high demand) or
+  `504 DEADLINE_EXCEEDED` after 49-60 s in 2 of 3 turns; the Flash-Lite fallback then answered
+  in 1-6 s with comparable, well-cited answers. A minute's wait is worse for users than the
+  quality difference, so the order was swapped. Gemma stays as the fallback because its free
+  quota is separate from Flash-Lite's: a Flash-Lite rate limit (429) still gets an answer.
 
 ## Consequences
 - Moving to paid models later is an `.env` change.

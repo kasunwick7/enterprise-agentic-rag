@@ -20,7 +20,7 @@ able to bypass authorization, even under prompt injection.
 
 - **Enforced twice:** (1) the LLM is only shown the tools the role allows; (2) the tool executor
   re-checks the policy before running. Retrieval only queries namespaces within clearance.
-- The principal travels in the LangGraph run config, never in LLM-writable state (ADR 004).
+- The principal travels in the LangGraph runtime context, never in LLM-writable state (ADR 004).
 
 ## Consequences
 - Keycloak adds a container and realm configuration; the static provider keeps tests fast.

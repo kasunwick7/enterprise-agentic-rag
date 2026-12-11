@@ -9,6 +9,8 @@ dependencies = [
     "langchain-core>=1.9.4",
     "langchain-google-genai>=4.6.0",
     "langchain-text-splitters>=1.2.0",
+    "langgraph>=1.3.2",
+    "langgraph-checkpoint-sqlite>=3.2.0",
     "pinecone[asyncio]>=10.3.0",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
@@ -21,6 +23,7 @@ dependencies = [
 [project.scripts]
 bank-ingest = "bank_assistant.ingestion.cli:main"
 bank-search = "bank_assistant.retrieval.cli:main"
+bank-chat = "bank_assistant.graph.cli:main"
 
 [project.optional-dependencies]
 openai = [

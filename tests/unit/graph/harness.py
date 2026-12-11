@@ -1,0 +1,163 @@
+"""Build a real compiled graph with scripted LLMs and a fake retriever."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import InMemorySaver
+
+from bank_assistant.auth.principal import Principal, Role
+from bank_assistant.config import (
+    GraphSettings,
+    LLMSettings,
+    MemorySettings,
+    ModelSpec,
+    Settings,
+    StructuredOutputMethod,
+)
+from bank_assistant.graph.builder import GraphDeps, compile_graph
+from bank_assistant.graph.memory import checkpoint_serializer
+from bank_assistant.graph.service import ChatEvent, ChatService, FinalEvent, TokenEvent
+from bank_assistant.knowledge.models import AccessLevel
+from bank_assistant.llm import LLMFactory
+from bank_assistant.retrieval.filters import SearchFilters
+from bank_assistant.retrieval.hybrid import Evidence, RetrievalDiagnostics, RetrievalResult, Scores
+from tests.fakes import ScriptedChatModel
+
+
+def ev(
+    doc_id: str,
+    rerank: float | None = 0.9,
+    *,
+    chunk: int = 0,
+    level: AccessLevel = AccessLevel.INTERNAL,
+    text: str = "",
+) -> Evidence:
+    return Evidence(
+        chunk_id=f"{doc_id}#{chunk:03d}",
+        doc_id=doc_id,
+        title=f"Title of {doc_id}",
+        section="Root Cause",
+        document_type="incident",
+        department="payments",
+        access_level=level,
+        created_date="2026-01-26",
+        page_start=1,
+        page_end=2,
+        text=text or f"[{doc_id}] Title (incident)\nSection: Root Cause\n\nBody of {doc_id}.",
+        scores=Scores(fused=0.5, rerank=rerank),
+    )
+
+
+def plan(intent: str = "knowledge", *searches: str | dict[str, Any]) -> str:
+    items = [{"query": s} if isinstance(s, str) else s for s in searches]
+    return json.dumps({"intent": intent, "rationale": "test plan", "searches": items})
+
+
+@dataclass
+class FakeRetriever:
+    """Maps query -> hits. A value that is an Exception is raised; ``default`` otherwise."""
+
+    results: dict[str, Any] = field(default_factory=dict)
+    default: Any = field(default_factory=list)
+    calls: list[tuple[str, AccessLevel, SearchFilters | None]] = field(default_factory=list)
+
+    async def search(
+        self,
+        query: str,
+        *,
+        clearance: AccessLevel,
+        filters: SearchFilters | None = None,
+        top_k: int | None = None,
+    ) -> RetrievalResult:
+        self.calls.append((query, clearance, filters))
+        hits = self.results.get(query, self.default)
+        if isinstance(hits, BaseException):
+            raise hits
+        if not isinstance(hits, list):
+            return hits  # type: ignore[no-any-return]  # deliberately malformed
+        diagnostics = RetrievalDiagnostics(
+            mode="hybrid", namespaces=[], filters=None, fusion="weighted", reranked=True
+        )
+        return RetrievalResult(query=query, hits=hits, diagnostics=diagnostics)
+
+
+@dataclass
+class Harness:
+    service: ChatService
+    router: ScriptedChatModel
+    synthesizer: ScriptedChatModel
+    worker: ScriptedChatModel
+    retriever: FakeRetriever
+
+    async def turn(
+        self, text: str, *, principal: Principal | None = None, thread: str = "t1"
+    ) -> list[ChatEvent]:
+        who = principal or user(Role.VIEWER)
+        return [e async for e in self.service.stream_turn(who, thread, text)]
+
+
+def user(role: Role, user_id: str | None = None) -> Principal:
+    uid = user_id or f"u-{role.value}"
+    return Principal(user_id=uid, username=uid, role=role, display_name=f"Test {role.value}")
+
+
+def final(events: list[ChatEvent]) -> FinalEvent:
+    finals = [e for e in events if isinstance(e, FinalEvent)]
+    assert len(finals) == 1, events
+    return finals[0]
+
+
+def streamed(events: list[ChatEvent]) -> str:
+    return "".join(e.text for e in events if isinstance(e, TokenEvent))
+
+
+def make_harness(
+    base: Settings,
+    *,
+    router: list[str | Exception] | None = None,
+    synthesizer: list[str | Exception] | None = None,
+    worker: list[str | Exception] | None = None,
+    retriever: FakeRetriever | None = None,
+    graph: GraphSettings | None = None,
+    memory: MemorySettings | None = None,
+    checkpointer: BaseCheckpointSaver[Any] | None = None,
+) -> Harness:
+    settings = base.model_copy(
+        update={
+            "llm": LLMSettings(
+                router=ModelSpec(
+                    model="google_genai:router",
+                    structured_output=StructuredOutputMethod.JSON_PROMPT,
+                ),
+                guard=ModelSpec(model="google_genai:guard"),
+                worker=ModelSpec(model="google_genai:worker"),
+                synthesizer=ModelSpec(model="google_genai:synthesizer"),
+                fallbacks={},
+            ),
+            "graph": graph or GraphSettings(),
+            "memory": memory or MemorySettings(checkpointer="memory"),
+        }
+    )
+    models = {
+        "router": ScriptedChatModel(replies=list(router or [])),
+        "guard": ScriptedChatModel(),
+        "worker": ScriptedChatModel(replies=list(worker or [])),
+        "synthesizer": ScriptedChatModel(replies=list(synthesizer or [])),
+    }
+    llm = LLMFactory(settings, builder=lambda spec, _s: models[spec.name])
+    fake_retriever = retriever or FakeRetriever()
+    compiled = compile_graph(
+        GraphDeps(settings=settings, llm=llm, retriever=fake_retriever),
+        checkpointer or InMemorySaver(serde=checkpoint_serializer()),
+    )
+    return Harness(
+        service=ChatService(compiled, settings),
+        router=models["router"],
+        synthesizer=models["synthesizer"],
+        worker=models["worker"],
+        retriever=fake_retriever,
+    )

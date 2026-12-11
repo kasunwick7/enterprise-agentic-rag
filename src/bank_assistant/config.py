@@ -85,17 +85,24 @@ class LLMSettings(BaseModel):
     router: ModelSpec = ModelSpec(model=_FLASH_LITE)
     guard: ModelSpec = ModelSpec(model=_FLASH_LITE, timeout_s=15.0)
     worker: ModelSpec = ModelSpec(model=_FLASH_LITE)
-    synthesizer: ModelSpec = ModelSpec(
-        model=_GEMMA,
-        temperature=0.2,
-        timeout_s=60.0,
-        # Gemma's tool calling through the Gemini API is unreliable, so we do structured
-        # output ourselves (prompt + parse + validate).
-        structured_output=StructuredOutputMethod.JSON_PROMPT,
-    )
+    # Flash-Lite writes the answer: measured 1-6 s per answer vs ~32 s for Gemma 4 31B, which
+    # also failed with 503/504 in 2 of 3 live turns (ADR 003). Gemma is the fallback: its free
+    # quota is separate, so it covers Flash-Lite rate limits.
+    synthesizer: ModelSpec = ModelSpec(model=_FLASH_LITE, timeout_s=45.0)
     # Tried in order when the slot's primary model fails.
     fallbacks: dict[ModelSlot, list[ModelSpec]] = Field(
-        default_factory=lambda: {ModelSlot.SYNTHESIZER: [ModelSpec(model=_FLASH_LITE)]}
+        default_factory=lambda: {
+            ModelSlot.SYNTHESIZER: [
+                ModelSpec(
+                    model=_GEMMA,
+                    temperature=0.2,
+                    timeout_s=90.0,
+                    # Gemma's tool calling through the Gemini API is unreliable, so we do
+                    # structured output ourselves (prompt + parse + validate).
+                    structured_output=StructuredOutputMethod.JSON_PROMPT,
+                )
+            ]
+        }
     )
 
     def spec_for(self, slot: ModelSlot) -> ModelSpec:
@@ -169,6 +176,32 @@ class RetrievalSettings(BaseModel):
     query_cache_size: int = Field(default=256, ge=0)  # cached query embeddings
 
 
+class GraphSettings(BaseModel):
+    """Agent orchestration limits (ADR 004)."""
+
+    max_steps: int = Field(default=4, gt=0, le=20)  # agent dispatches per turn
+    max_replans: int = Field(default=1, ge=0, le=3)  # extra planner calls on weak evidence
+    max_searches_per_step: int = Field(default=3, gt=0, le=6)
+    max_evidence: int = Field(default=8, gt=0, le=30)  # chunks shown to the response agent
+    # Evidence is "weak" when the best rerank score is below this (bge-reranker scale, 0-1).
+    min_rerank_score: float = Field(default=0.05, ge=0.0, le=1.0)
+    history_messages: int = Field(default=8, ge=0)  # recent messages shown to the LLMs
+    recursion_limit: int = Field(default=30, gt=5)
+    supervisor_timeout_s: float = Field(default=60.0, gt=0)
+    retrieval_timeout_s: float = Field(default=60.0, gt=0)
+    response_timeout_s: float = Field(default=180.0, gt=0)
+
+
+class MemorySettings(BaseModel):
+    """Conversation memory (ADR 007)."""
+
+    checkpointer: Literal["memory", "sqlite", "postgres"] = "sqlite"
+    sqlite_path: Path = Path("data/state/checkpoints.sqlite")
+    # Summarise older turns once the conversation exceeds this many (estimated) tokens.
+    summarize_after_tokens: int = Field(default=3000, gt=200)
+    keep_recent_messages: int = Field(default=4, ge=2)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -201,6 +234,8 @@ class Settings(BaseSettings):
     pinecone_api_key: SecretStr | None = None
     ingestion: IngestionSettings = IngestionSettings()
     retrieval: RetrievalSettings = RetrievalSettings()
+    graph: GraphSettings = GraphSettings()
+    memory: MemorySettings = MemorySettings()
 
     # --- observability -----------------------------------------------------
     langsmith_api_key: SecretStr | None = None

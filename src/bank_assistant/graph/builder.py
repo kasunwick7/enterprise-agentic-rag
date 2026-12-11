@@ -1,0 +1,135 @@
+"""Assemble the agent graph.
+
+    START → begin_turn → supervisor ⇄ retrieval_agent
+                             │
+                             ▼
+                       response_agent → [summarize_memory] → END
+
+Failure isolation ("butterfly effect"): every node has an error handler. When a node still
+fails after its retries/timeout, the handler records the error as data and routes to a safe
+next step, so one agent's failure changes the *quality* of the answer (and says so), not
+whether the user gets one:
+
+    supervisor crashes        → answer with whatever is in state
+    retrieval_agent crashes   → back to the supervisor, which answers without evidence
+    response_agent crashes    → deterministic fallback answer listing the sources found
+    summarize_memory crashes  → turn ends normally; summarisation retries next turn
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.errors import NodeError
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import Command, RetryPolicy
+
+from bank_assistant.config import ModelSlot, Settings
+from bank_assistant.graph.context import AgentContext
+from bank_assistant.graph.events import ActivityKind, emit
+from bank_assistant.graph.memory import Summarizer, begin_turn
+from bank_assistant.graph.response_agent import ResponseAgent, fallback_answer
+from bank_assistant.graph.retrieval_agent import RetrievalAgent, Retriever
+from bank_assistant.graph.state import AgentState, agent_error
+from bank_assistant.graph.supervisor import Supervisor
+from bank_assistant.llm import LLMFactory
+from bank_assistant.logging_setup import get_logger
+from bank_assistant.resilience import is_transient
+
+log = get_logger(__name__)
+
+AgentGraph = CompiledStateGraph[AgentState, AgentContext, AgentState, AgentState]
+
+
+@dataclass
+class GraphDeps:
+    settings: Settings
+    llm: LLMFactory
+    retriever: Retriever
+
+
+def _retry_transient(exc: Exception) -> bool:
+    return is_transient(exc)
+
+
+# Node-level retry for transient failures. LLM clients and the retriever already retry their
+# own calls; this is the outer safety net, so keep it short.
+_RETRY = RetryPolicy(max_attempts=2, initial_interval=0.5, retry_on=_retry_transient)
+
+
+def _failed(node: str, error: NodeError) -> dict[str, Any]:
+    record = agent_error(error.error, node)
+    log.error("node_failed", node=node, code=record.code, error=record.message)
+    emit(ActivityKind.ERROR, node, f"{node} failed: {record.code}", "failed", code=record.code)
+    return {"errors": [record]}
+
+
+def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentState, AgentState]:
+    s = deps.settings
+    g = s.graph
+    supervisor = Supervisor(deps.llm.for_slot(ModelSlot.ROUTER), g, s.bank_name)
+    retrieval = RetrievalAgent(deps.retriever, s.retrieval.top_k)
+    response = ResponseAgent(deps.llm.for_slot(ModelSlot.SYNTHESIZER), g, s.bank_name)
+    summarizer = Summarizer(deps.llm.for_slot(ModelSlot.WORKER), s.memory)
+
+    def after_response(state: AgentState) -> str:
+        return "summarize_memory" if summarizer.needed(state) else END
+
+    # --- error handlers: record, then route somewhere safe -------------------------------------
+    def supervisor_failed(
+        state: AgentState, error: NodeError
+    ) -> Command[Literal["response_agent"]]:
+        return Command(goto="response_agent", update=_failed("supervisor", error))
+
+    def retrieval_failed(state: AgentState, error: NodeError) -> Command[Literal["supervisor"]]:
+        return Command(goto="supervisor", update=_failed("retrieval_agent", error))
+
+    def response_failed(state: AgentState, error: NodeError) -> Command[str]:
+        update = _failed("response_agent", error)
+        fallback = fallback_answer(state, update["errors"][0].code)
+        return Command(goto=END, update={**update, **fallback})
+
+    def summary_failed(state: AgentState, error: NodeError) -> Command[str]:
+        return Command(goto=END, update=_failed("summarize_memory", error))
+
+    builder = StateGraph(AgentState, context_schema=AgentContext)
+    builder.add_node("begin_turn", begin_turn)
+    builder.add_node(
+        "supervisor",
+        supervisor,
+        destinations=("retrieval_agent", "response_agent"),
+        retry_policy=_RETRY,
+        timeout=g.supervisor_timeout_s,
+        error_handler=supervisor_failed,
+    )
+    builder.add_node(
+        "retrieval_agent",
+        retrieval,
+        retry_policy=_RETRY,
+        timeout=g.retrieval_timeout_s,
+        error_handler=retrieval_failed,
+    )
+    # No node-level retry for the response: tokens may already have streamed to the user, and
+    # a retry would stream a second answer after the first. Model fallbacks handle provider
+    # failures inside the call instead.
+    builder.add_node(
+        "response_agent",
+        response,
+        timeout=g.response_timeout_s,
+        error_handler=response_failed,
+    )
+    builder.add_node("summarize_memory", summarizer, error_handler=summary_failed)
+
+    builder.add_edge(START, "begin_turn")
+    builder.add_edge("begin_turn", "supervisor")
+    builder.add_edge("retrieval_agent", "supervisor")
+    builder.add_conditional_edges("response_agent", after_response, ["summarize_memory", END])
+    builder.add_edge("summarize_memory", END)
+    return builder
+
+
+def compile_graph(deps: GraphDeps, checkpointer: BaseCheckpointSaver[Any] | None) -> AgentGraph:
+    return build_graph(deps).compile(checkpointer=checkpointer, name="helix_assistant")
