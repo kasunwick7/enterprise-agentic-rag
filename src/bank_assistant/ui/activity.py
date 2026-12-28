@@ -19,6 +19,9 @@ NODE_LABELS = {
     "approval": "Human approval",
     "response_agent": "Response agent",
     "summarize_memory": "Memory summary",
+    "input_guard": "Input guard",
+    "refuse": "Refusal",
+    "output_guard": "Output guard",
 }
 
 RunState = Literal["idle", "running", "paused", "completed", "failed"]
@@ -105,6 +108,7 @@ class ActivityPanel:
     approval: dict[str, Any] | None = None  # the action waiting for the user
     memory: list[str] = field(default_factory=list)
     validation: list[tuple[str, str]] = field(default_factory=list)  # (status, message)
+    guards: list[tuple[str, str]] = field(default_factory=list)  # guardrail decisions
     response: str = "waiting"
     tokens: int = 0
     errors: list[str] = field(default_factory=list)
@@ -158,6 +162,8 @@ class ActivityPanel:
             self.memory.append(message)
         elif kind == "validation":
             self.validation.append((str(status), message))
+        elif kind == "guard":
+            self.guards.append((str(status), message))
         elif kind == "response":
             self.response = message
         elif kind == "error":
@@ -232,4 +238,5 @@ class ActivityPanel:
         panel.tool_calls = [ToolRow(**r) for r in data.get("tool_calls", [])]
         panel.validation = [(str(s), str(m)) for s, m in data.get("validation", [])]
         panel.research = [(str(s), str(m)) for s, m in data.get("research", [])]
+        panel.guards = [(str(s), str(m)) for s, m in data.get("guards", [])]
         return panel

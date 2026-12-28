@@ -46,6 +46,8 @@ from bank_assistant.graph.context import AgentContext
 from bank_assistant.graph.events import ActivityEvent, ActivityKind
 from bank_assistant.graph.prompts import PROMPT_VERSION
 from bank_assistant.graph.state import AgentError, AgentState, AnswerInfo, RetrievalLog
+from bank_assistant.guardrails.pii import mask_pii
+from bank_assistant.guardrails.text import normalize
 from bank_assistant.limits.locks import LocalTurnLocks, TurnLocks
 from bank_assistant.limits.ratelimit import Decision, MemoryRateLimiter, RateLimiter
 from bank_assistant.logging_setup import bind_context, clear_context, get_logger
@@ -114,6 +116,9 @@ NODE_LABELS = {
     "tool_agent": "Tool agent",
     "approval": "Human approval",
     "response_agent": "Response agent",
+    "input_guard": "Input guard",
+    "refuse": "Refusal",
+    "output_guard": "Output guard",
     "summarize_memory": "Summarise memory",
 }
 # Nodes of the research subgraph (research/graph.py), shown nested under the research agent.
@@ -152,7 +157,9 @@ class ChatService:
     def validate_turn(self, principal: Principal, thread_id: str, message: str) -> str:
         """Return the cleaned message or raise. Cheap and side-effect free."""
         scoped_thread_id(principal, thread_id)
-        text = message.strip()
+        # Invisible and look-alike characters are removed first, so every later check (and the
+        # model) sees what a person reading the message would see (guardrails/text.py).
+        text = normalize(message)[0].strip()
         if not text or len(text) > MAX_MESSAGE_CHARS:
             raise InvalidRequestError(f"message must be 1-{MAX_MESSAGE_CHARS} characters")
         if not principal.can(Permission.CHAT):
@@ -241,6 +248,21 @@ class ChatService:
             )
             return
         log.info("turn_requested", chars=len(text))
+        guards = self.settings.guardrails
+        if guards.enabled and guards.mask_pii:
+            # Before the message is stored, traced or sent to a model provider (PCI DSS).
+            text, found = mask_pii(text)
+            if found:
+                kinds = sorted({f.kind.replace("_", " ") for f in found})
+                log.info("input_pii_masked", kinds=kinds, count=len(found))
+                yield ActivityEvent(
+                    kind=ActivityKind.GUARD,
+                    node="input_guard",
+                    status="info",
+                    message=f"Masked {len(found)} sensitive number(s) in your message "
+                    f"({', '.join(kinds)}) before storing it",
+                    data={"masked": len(found), "kinds": kinds},
+                )
         async for event in self._run(
             principal, thread_id, {"messages": [HumanMessage(text)]}, request_id
         ):

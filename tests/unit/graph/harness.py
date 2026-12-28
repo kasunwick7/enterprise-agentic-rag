@@ -12,6 +12,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from bank_assistant.auth.principal import Principal, Role
 from bank_assistant.config import (
     GraphSettings,
+    GuardrailSettings,
     LLMSettings,
     MemorySettings,
     ModelSpec,
@@ -105,6 +106,7 @@ class Harness:
     synthesizer: ScriptedChatModel
     worker: ScriptedChatModel
     retriever: FakeRetriever
+    guard: ScriptedChatModel
 
     async def turn(
         self, text: str, *, principal: Principal | None = None, thread: str = "t1"
@@ -153,6 +155,8 @@ def make_harness(
     documents: DocumentStore | None = None,
     research: ResearchSettings | None = None,
     respond: Any = None,  # the worker's computed replies (see ScriptedChatModel.respond)
+    guard: list[Any] | None = None,  # the guard model's replies (classifier, grounding)
+    guardrails: GuardrailSettings | None = None,
 ) -> Harness:
     settings = base.model_copy(
         update={
@@ -161,7 +165,10 @@ def make_harness(
                     model="google_genai:router",
                     structured_output=StructuredOutputMethod.JSON_PROMPT,
                 ),
-                guard=ModelSpec(model="google_genai:guard"),
+                guard=ModelSpec(
+                    model="google_genai:guard",
+                    structured_output=StructuredOutputMethod.JSON_PROMPT,
+                ),
                 worker=ModelSpec(
                     model="google_genai:worker",
                     structured_output=StructuredOutputMethod.JSON_PROMPT,
@@ -172,11 +179,14 @@ def make_harness(
             "graph": graph or GraphSettings(),
             "memory": memory or MemorySettings(checkpointer="memory"),
             "research": research or ResearchSettings(),
+            # Pattern checks always run; the model checks only when a test scripts the guard.
+            "guardrails": guardrails
+            or GuardrailSettings(input_classifier=bool(guard), grounding_check=bool(guard)),
         }
     )
     models = {
         "router": ScriptedChatModel(replies=list(router or [])),
-        "guard": ScriptedChatModel(),
+        "guard": ScriptedChatModel(replies=list(guard or [])),
         "worker": ScriptedChatModel(replies=list(worker or []), respond=respond),
         "synthesizer": ScriptedChatModel(replies=list(synthesizer or [])),
     }
@@ -198,4 +208,5 @@ def make_harness(
         synthesizer=models["synthesizer"],
         worker=models["worker"],
         retriever=fake_retriever,
+        guard=models["guard"],
     )

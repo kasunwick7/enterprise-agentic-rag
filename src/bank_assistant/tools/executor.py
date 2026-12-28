@@ -21,6 +21,7 @@ from bank_assistant.auth.actor import approval_digest, sign_actor
 from bank_assistant.auth.principal import Principal
 from bank_assistant.config import ToolSettings
 from bank_assistant.errors import AppError
+from bank_assistant.guardrails.screening import report_quarantine, screen_text
 from bank_assistant.logging_setup import get_logger
 from bank_assistant.tools.mcp_client import McpToolSource
 from bank_assistant.tools.models import ToolResult, ToolSpec
@@ -99,6 +100,12 @@ class ToolExecutor:
         ) -> ToolResult:
             if len(output) > self.settings.max_result_chars:
                 output = output[: self.settings.max_result_chars] + " ... (truncated)"
+            held = None
+            if ok and output:
+                output, held = screen_text(output, f"{result_id} {name}")
+                if held is not None:
+                    data = None  # the structured copy carries the same text
+                    report_quarantine("tool_agent", [held])
             return ToolResult(
                 id=result_id,
                 tool=name,
@@ -111,6 +118,7 @@ class ToolExecutor:
                 duration_ms=round((time.perf_counter() - started) * 1000, 1),
                 approval="approved" if approved else "not_needed",
                 step=step,
+                quarantined=held is not None,
             )
 
         spec = await self.spec(principal, name)

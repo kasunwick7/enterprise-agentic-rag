@@ -83,7 +83,9 @@ _GEMMA = "google_genai:gemma-4-31b-it"
 
 class LLMSettings(BaseModel):
     router: ModelSpec = ModelSpec(model=_FLASH_LITE)
-    guard: ModelSpec = ModelSpec(model=_FLASH_LITE, timeout_s=15.0)
+    # The guard runs twice per turn (input classifier, grounding check), so it fails over at
+    # once rather than retrying: a 429 goes straight to Gemma, whose free quota is separate.
+    guard: ModelSpec = ModelSpec(model=_FLASH_LITE, timeout_s=10.0, max_retries=0)
     worker: ModelSpec = ModelSpec(model=_FLASH_LITE)
     # Flash-Lite writes the answer: measured 1-6 s per answer vs ~32 s for Gemma 4 31B, which
     # also failed with 503/504 in 2 of 3 live turns (ADR 003). Gemma is the fallback: its free
@@ -92,6 +94,15 @@ class LLMSettings(BaseModel):
     # Tried in order when the slot's primary model fails.
     fallbacks: dict[ModelSlot, list[ModelSpec]] = Field(
         default_factory=lambda: {
+            ModelSlot.GUARD: [
+                ModelSpec(
+                    model=_GEMMA,
+                    temperature=0.0,
+                    timeout_s=12.0,
+                    max_retries=0,
+                    structured_output=StructuredOutputMethod.JSON_PROMPT,
+                )
+            ],
             ModelSlot.SYNTHESIZER: [
                 ModelSpec(
                     model=_GEMMA,
@@ -208,6 +219,26 @@ class ResearchSettings(BaseModel):
     max_search_calls: int = Field(default=4, ge=0, le=10)  # search() calls per program
     program_timeout_s: float = Field(default=15.0, gt=0)
     timeout_s: float = Field(default=180.0, gt=0)  # the whole research step
+
+
+class GuardrailSettings(BaseModel):
+    """Input and output guardrails (ADR 009)."""
+
+    enabled: bool = True
+    # The guard-model classifier on user input. Patterns always run; the classifier catches
+    # paraphrased attacks they miss, at the cost of one fast model call per turn.
+    input_classifier: bool = True
+    classifier_min_chars: int = Field(default=12, ge=0)  # shorter inputs: patterns only
+    block_confidence: float = Field(default=0.7, ge=0.0, le=1.0)
+    # When the classifier is unavailable: "allow" keeps the assistant usable (patterns still
+    # block the obvious attacks); "block" refuses every unverified message.
+    on_classifier_error: Literal["allow", "block"] = "allow"
+    screen_content: bool = True  # quarantine documents/tool output that address the model
+    mask_pii: bool = True
+    allowed_link_hosts: list[str] = Field(default_factory=lambda: ["helix.internal"])
+    grounding_check: bool = True  # guard model checks the answer against its sources
+    max_regenerations: int = Field(default=1, ge=0, le=2)
+    timeout_s: float = Field(default=20.0, gt=0)
 
 
 class MemorySettings(BaseModel):
@@ -438,6 +469,7 @@ class Settings(BaseSettings):
     auth: AuthSettings = AuthSettings()
     tools: ToolSettings = ToolSettings()
     research: ResearchSettings = ResearchSettings()
+    guardrails: GuardrailSettings = GuardrailSettings()
     redis: RedisSettings = RedisSettings()
     rate_limit: RateLimitSettings = RateLimitSettings()
     api: ApiSettings = ApiSettings()

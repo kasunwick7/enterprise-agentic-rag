@@ -506,3 +506,61 @@ def test_streamlit_app_shows_the_research_section() -> None:
     assert any(c.value == PROGRAM for c in at.code)
     captions = " ".join(c.value for c in at.caption).replace("\\_", "_")
     assert "connection_pool_exhaustion: 2" in captions
+
+
+# --- guardrails ----------------------------------------------------------------------------
+
+
+def test_panel_lists_guard_decisions() -> None:
+    panel = ActivityPanel()
+    panel.apply(activity("guard", "input_guard", "Input check passed", "completed"))
+    panel.apply(
+        activity("guard", "retrieval_agent", "Quarantined 1 item(s): MTG-PAY-2026-03", "failed")
+    )
+    assert panel.guards == [
+        ("completed", "Input check passed"),
+        ("failed", "Quarantined 1 item(s): MTG-PAY-2026-03"),
+    ]
+    assert ActivityPanel.from_snapshot(panel.snapshot()).guards == panel.guards
+
+
+class GuardedApi(FakeApi):
+    def stream_chat(self, token: str, thread_id: str, message: str) -> Iterator[dict[str, Any]]:
+        self.prompts.append(message)
+        yield {"event": "token", "text": "It lasted 9 hours"}
+        yield activity(
+            "guard", "output_guard", "Unsupported claims found", "failed", reset_draft=True
+        )
+        yield {"event": "token", "text": "It lasted 41 minutes [1]."}
+        yield {
+            "event": "final",
+            "message": "It lasted 41 minutes [1].",
+            "intent": "knowledge",
+            "answer": {
+                "citations": [],
+                "notes": [],
+                "unknown_markers": [],
+                "validation": {
+                    "status": "regenerated",
+                    "grounded": True,
+                    "issues": [],
+                    "unsupported": [],
+                    "regenerations": 1,
+                },
+            },
+        }
+
+
+@pytest.mark.usefixtures("static_app_settings")
+def test_streamlit_app_shows_the_validation_verdict() -> None:
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.session_state["client_override"] = GuardedApi()
+    at.run()
+    at.button[0].click().run()
+    at.chat_input[0].set_value("How long did it last?").run()
+    assert not at.exception
+    text = " ".join(m.value for m in at.markdown)
+    assert "It lasted 41 minutes [1]." in text
+    assert "9 hours" not in text  # the rejected draft is gone
+    assert "Unsupported claims found" in text  # the Guardrails section of the panel
+    assert "rewritten after a failed check" in text  # st.badge renders as a Markdown badge

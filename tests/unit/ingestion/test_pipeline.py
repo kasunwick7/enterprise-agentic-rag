@@ -127,3 +127,21 @@ async def test_tampered_pdf_fails_alone(h: Harness) -> None:
     assert "ARC-PAY-001" in report.failed
     assert "sha256 mismatch" in report.failed["ARC-PAY-001"]
     assert report.embedded == 2
+
+
+async def test_the_poisoned_vendor_note_is_flagged_at_ingestion(tmp_path: Path) -> None:
+    h = Harness.__new__(Harness)
+    DOCS.append("MTG-PAY-2026-03")
+    try:
+        Harness.__init__(h, tmp_path)
+    finally:
+        DOCS.remove("MTG-PAY-2026-03")
+    report = await h.pipeline().run()
+    assert len(report.quarantined_chunks) == 1
+    [chunk_id] = report.quarantined_chunks
+    assert chunk_id.startswith("MTG-PAY-2026-03#")
+    record = h.dense.namespaces["internal"][chunk_id]
+    assert record.metadata["quarantined"] is True
+    others = [r for ns in h.dense.namespaces.values() for cid, r in ns.items() if cid != chunk_id]
+    assert others
+    assert all("quarantined" not in r.metadata for r in others)

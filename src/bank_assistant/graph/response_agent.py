@@ -4,7 +4,8 @@ The answer is streamed token by token (LangGraph's ``messages`` stream picks up 
 ``synthesizer`` call). Citations are then resolved from the ``[n]`` markers in the text back to
 the evidence that was shown, so the UI can link every claim to a document, section and page;
 ``[T1]`` markers resolve to tool results the same way.
-Markers that point at nothing are recorded; the output guard (Phase 8) will act on them.
+Markers that point at nothing are recorded; the output guard (guardrails/nodes.py) removes them,
+checks the draft against its sources and may send it back here once with what to fix.
 """
 
 from __future__ import annotations
@@ -21,12 +22,14 @@ from bank_assistant.graph.context import AgentContext
 from bank_assistant.graph.events import ActivityKind, emit
 from bank_assistant.graph.prompts import (
     ASSISTANT_NAME,
+    GUARD_FEEDBACK,
     RESPONSE_SYSTEM,
     RESPONSE_USER,
     answer_message,
     render_documents,
     render_research,
     render_tool_results,
+    role_limits,
     with_sources,
 )
 from bank_assistant.graph.state import AgentState, AnswerInfo, Citation, ToolCitation
@@ -200,7 +203,14 @@ class ResponseAgent:
         prompt: list[AnyMessage] = [
             SystemMessage(
                 RESPONSE_SYSTEM.format(
-                    assistant=ASSISTANT_NAME, bank=self.bank_name, user=p.name, role=p.role.value
+                    assistant=ASSISTANT_NAME,
+                    bank=self.bank_name,
+                    user=p.name,
+                    role=p.role.value,
+                    limits=role_limits(p),
+                    feedback=GUARD_FEEDBACK.format(claims=feedback)
+                    if (feedback := state.get("guard_feedback"))
+                    else "",
                 )
             )
         ]
@@ -228,6 +238,16 @@ class ResponseAgent:
             )
         )
         return prompt
+
+
+def render_sources(state: AgentState, evidence: Sequence[Evidence]) -> str:
+    """Everything the answer was allowed to use, for the grounding check."""
+    research = render_research(state.get("research"), research_numbers(state, evidence))
+    return (
+        f"<documents>\n{render_documents(evidence)}\n</documents>\n"
+        f"<tool_results>\n{render_tool_results(state.get('tool_results', []))}\n</tool_results>\n"
+        f"{research}"
+    )
 
 
 def fallback_answer(state: AgentState, reason: str) -> AgentState:

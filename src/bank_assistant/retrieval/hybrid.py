@@ -80,6 +80,7 @@ class Evidence(BaseModel):
     page_end: int
     text: str
     scores: Scores
+    quarantined: bool = False  # flagged at ingestion as addressing the model (ADR 009)
 
     @property
     def citation(self) -> str:
@@ -367,6 +368,7 @@ def _to_evidence(c: Candidate) -> Evidence:
         page_start=int(m.get("page_start", 1)),
         page_end=int(m.get("page_end", 1)),
         text=str(m.get("text", "")),
+        quarantined=bool(m.get("quarantined", False)),
         scores=Scores(
             dense=c.dense,
             sparse=c.sparse,

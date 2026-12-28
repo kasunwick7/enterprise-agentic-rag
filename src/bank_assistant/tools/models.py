@@ -52,7 +52,8 @@ class ToolResult(BaseModel):
     error: str | None = None
     duration_ms: float = 0.0
     approval: Approval = "not_needed"
-    step: int = 0
+    step: int
+    quarantined: bool = False  # output withheld: it carried instructions for the model = 0
 
 
 class PendingAction(BaseModel):

@@ -18,6 +18,8 @@ from bank_assistant.errors import AuthorizationError
 from bank_assistant.graph.context import AgentContext
 from bank_assistant.graph.events import ActivityKind, emit
 from bank_assistant.graph.state import AgentError, AgentState, RetrievalLog, SearchTask, agent_error
+from bank_assistant.guardrails.models import Quarantined
+from bank_assistant.guardrails.screening import report_quarantine, screen_evidence
 from bank_assistant.knowledge.models import AccessLevel
 from bank_assistant.retrieval.filters import SearchFilters
 from bank_assistant.retrieval.hybrid import Evidence, RetrievalResult
@@ -39,9 +41,10 @@ class Retriever(Protocol):
 
 
 class RetrievalAgent:
-    def __init__(self, retriever: Retriever, top_k: int) -> None:
+    def __init__(self, retriever: Retriever, top_k: int, *, screen: bool = True) -> None:
         self.retriever = retriever
         self.top_k = top_k
+        self.screen = screen  # quarantine passages that address the model (ADR 009)
 
     async def __call__(self, state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
         step = state.get("active_step")
@@ -98,6 +101,10 @@ class RetrievalAgent:
                 **log_entry.model_dump(exclude={"step", "query"}),
             )
 
+        held: list[Quarantined] = []
+        if self.screen:
+            evidence, held = screen_evidence(evidence)
+            report_quarantine(NODE, held)
         unique_docs = len({e.doc_id for e in evidence})
         emit(
             ActivityKind.RETRIEVAL,
@@ -105,7 +112,7 @@ class RetrievalAgent:
             f"Found {len(evidence)} passages from {unique_docs} documents",
             "failed" if errors and not evidence else "completed",
         )
-        return {"evidence": evidence, "retrievals": logs, "errors": errors}
+        return {"evidence": evidence, "retrievals": logs, "errors": errors, "quarantined": held}
 
     async def _search(
         self, task: SearchTask, clearance: AccessLevel

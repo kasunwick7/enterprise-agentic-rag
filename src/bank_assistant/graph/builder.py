@@ -1,11 +1,18 @@
 """Assemble the agent graph.
 
-    START → begin_turn → supervisor ⇄ retrieval_agent
+    START → begin_turn → input_guard ─(refused)─▶ refuse ─────────────────────┐
+                             │                                                  │
+                             ▼                                                  │
+                         supervisor ⇄ retrieval_agent                           │
                              │   ⇅ research_agent (a recursive subgraph, ADR 006)
-                             │   ⇅
+                             │   ⇅                                              │
                              │  tool_agent ──(write requested)──▶ approval ──▶ supervisor
                              ▼                                (pauses for a person)
-                       response_agent → [summarize_memory] → END
+                       response_agent ⇄ output_guard (rewrite once if ungrounded)
+                                             └──▶ [summarize_memory] → END ◀────┘
+
+Guardrails (ADR 009) are on unless ``guardrails.enabled`` is false; without them begin_turn
+goes straight to the supervisor and response_agent straight to the end.
 
 Failure isolation ("butterfly effect"): every node has an error handler. When a node still
 fails after its retries/timeout, the handler records the error as data and routes to a safe
@@ -17,7 +24,9 @@ whether the user gets one:
     research_agent crashes    → a direct search for the same question; the answer says so
     tool_agent crashes        → back to the supervisor; the answer says data is missing
     approval crashes          → back to the supervisor; the action is recorded as failed
+    input_guard crashes       → refuse: an unchecked message is not answered (fail closed)
     response_agent crashes    → deterministic fallback answer listing the sources found
+    output_guard crashes      → the draft is kept, marked unverified
     summarize_memory crashes  → turn ends normally; summarisation retries next turn
 """
 
@@ -38,9 +47,18 @@ from bank_assistant.graph.events import ActivityKind, emit
 from bank_assistant.graph.memory import Summarizer, begin_turn
 from bank_assistant.graph.response_agent import ResponseAgent, fallback_answer
 from bank_assistant.graph.retrieval_agent import RetrievalAgent, Retriever
-from bank_assistant.graph.state import AgentState, PlanStep, SearchTask, agent_error
+from bank_assistant.graph.state import AgentState, AnswerInfo, PlanStep, SearchTask, agent_error
 from bank_assistant.graph.supervisor import Supervisor
 from bank_assistant.graph.tool_agent import APPROVAL_NODE, ApprovalNode, ToolAgent
+from bank_assistant.guardrails.models import InputCheck, OutputCheck
+from bank_assistant.guardrails.nodes import (
+    INPUT_NODE,
+    OUTPUT_NODE,
+    REFUSE_NODE,
+    InputGuard,
+    OutputGuard,
+    Refuse,
+)
 from bank_assistant.knowledge.document_store import DocumentStore
 from bank_assistant.llm import LLMFactory
 from bank_assistant.logging_setup import get_logger
@@ -85,7 +103,10 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
     supervisor = Supervisor(
         deps.llm.for_slot(ModelSlot.ROUTER), g, s.bank_name, deps.tools, research=researching
     )
-    retrieval = RetrievalAgent(deps.retriever, s.retrieval.top_k)
+    guards = s.guardrails.enabled
+    retrieval = RetrievalAgent(
+        deps.retriever, s.retrieval.top_k, screen=guards and s.guardrails.screen_content
+    )
     response = ResponseAgent(deps.llm.for_slot(ModelSlot.SYNTHESIZER), g, s.bank_name)
     summarizer = Summarizer(deps.llm.for_slot(ModelSlot.WORKER), s.memory)
 
@@ -123,6 +144,23 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
         update = _failed("response_agent", error)
         fallback = fallback_answer(state, update["errors"][0].code)
         return Command(goto=END, update={**update, **fallback})
+
+    def input_guard_failed(state: AgentState, error: NodeError) -> Command[Literal["refuse"]]:
+        check = InputCheck(action="refuse", reason="unverified", degraded="input guard failed")
+        return Command(goto="refuse", update={**_failed(INPUT_NODE, error), "input_check": check})
+
+    def output_guard_failed(state: AgentState, error: NodeError) -> Command[str]:
+        answer = (state.get("answer") or AnswerInfo()).model_copy(
+            update={
+                "degraded": True,
+                "validation": OutputCheck(
+                    status="unverified", issues=["The answer checks could not run."]
+                ),
+            }
+        )
+        return Command(
+            goto=after_response(state), update={**_failed(OUTPUT_NODE, error), "answer": answer}
+        )
 
     def summary_failed(state: AgentState, error: NodeError) -> Command[str]:
         return Command(goto=END, update=_failed("summarize_memory", error))
@@ -189,9 +227,29 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
     builder.add_node("summarize_memory", summarizer, error_handler=summary_failed)
 
     builder.add_edge(START, "begin_turn")
-    builder.add_edge("begin_turn", "supervisor")
     builder.add_edge("retrieval_agent", "supervisor")
-    builder.add_conditional_edges("response_agent", after_response, ["summarize_memory", END])
+    if guards:
+        guard_model = deps.llm.for_slot(ModelSlot.GUARD)
+        builder.add_node(
+            INPUT_NODE,
+            InputGuard(guard_model, s.guardrails, s.bank_name),
+            destinations=("supervisor", REFUSE_NODE),
+            error_handler=input_guard_failed,
+        )
+        builder.add_node(REFUSE_NODE, Refuse(s.bank_name))
+        # No timeout here: the grounding call has its own, and a timeout would drop the answer.
+        builder.add_node(
+            OUTPUT_NODE,
+            OutputGuard(guard_model, s.guardrails, g, s.bank_name, after_response),
+            destinations=("response_agent", "summarize_memory", END),
+            error_handler=output_guard_failed,
+        )
+        builder.add_edge("begin_turn", INPUT_NODE)
+        builder.add_conditional_edges(REFUSE_NODE, after_response, ["summarize_memory", END])
+        builder.add_edge("response_agent", OUTPUT_NODE)
+    else:
+        builder.add_edge("begin_turn", "supervisor")
+        builder.add_conditional_edges("response_agent", after_response, ["summarize_memory", END])
     builder.add_edge("summarize_memory", END)
     return builder
 

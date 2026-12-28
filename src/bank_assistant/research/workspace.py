@@ -25,6 +25,8 @@ from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
 from bank_assistant.errors import ToolInputError
+from bank_assistant.guardrails.injection import is_injection, scan_content
+from bank_assistant.guardrails.models import Quarantined
 from bank_assistant.knowledge.document_store import StoredDocument
 from bank_assistant.knowledge.models import AccessLevel
 from bank_assistant.research.models import Section
@@ -67,6 +69,7 @@ class Workspace:
         self.collected: dict[tuple[str, str], Section] = {}
         self.notes: list[str] = []
         self.dropped = 0
+        self.quarantined: list[Quarantined] = []  # sections withheld (ADR 009)
 
     # --- the API exposed to generated code -------------------------------------------------
 
@@ -148,6 +151,8 @@ class Workspace:
         if found is None:
             return None
         _, path, text = found
+        if is_injection(scan_content(text)):
+            text = "[withheld: this section contains instructions aimed at the assistant]"
         return {"doc_id": doc_id, "section": path, "text": text}
 
     def collect(self, doc_id: str, *headings: str) -> int:
@@ -168,6 +173,15 @@ class Workspace:
                     continue
                 if len(self.collected) >= self.max_sections:
                     self.dropped += 1
+                    continue
+                _, _, text = found
+                if is_injection(signals := scan_content(text)):
+                    self.quarantined.append(
+                        Quarantined(
+                            source=f"{doc.metadata.doc_id} · {path}",
+                            rules=[s.rule for s in signals],
+                        )
+                    )
                     continue
                 self.collected[(doc.metadata.doc_id, path)] = self._section(doc, path)
                 added += 1

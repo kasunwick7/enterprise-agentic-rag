@@ -26,6 +26,7 @@ from langgraph.graph.message import add_messages
 from pydantic import BaseModel, ConfigDict, Field
 
 from bank_assistant.errors import AppError
+from bank_assistant.guardrails.models import InputCheck, OutputCheck, Quarantined
 from bank_assistant.research.models import Finding, ResearchReport, Section
 from bank_assistant.retrieval.filters import SearchFilters
 from bank_assistant.retrieval.hybrid import Evidence
@@ -94,6 +95,7 @@ class AnswerInfo(BaseModel):
     unknown_markers: list[str] = Field(default_factory=list)  # cited [n]/[Tn] that don't exist
     degraded: bool = False
     notes: list[str] = Field(default_factory=list)  # e.g. "search was partially unavailable"
+    validation: OutputCheck | None = None  # the output guard's verdict
 
 
 def agent_error(exc: BaseException, node: str) -> AgentError:
@@ -140,6 +142,11 @@ class AgentState(TypedDict, total=False):
     pending_action: PendingAction | None
     errors: Annotated[list[AgentError], operator.add]
     answer: AnswerInfo | None
+    # --- guardrails (ADR 009), reset every turn ---
+    input_check: InputCheck | None
+    quarantined: Annotated[list[Quarantined], operator.add]
+    regenerations: int  # answers rewritten after a failed grounding check
+    guard_feedback: str | None  # what the rewrite must fix
 
 
 # Every type the checkpointer may deserialise. Loading a checkpoint revives Python objects, so
@@ -158,6 +165,9 @@ STATE_TYPES: tuple[type, ...] = (
     Section,
     Finding,
     ResearchReport,
+    InputCheck,
+    OutputCheck,
+    Quarantined,
     Evidence,
     SearchFilters,
 )

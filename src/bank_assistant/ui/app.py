@@ -142,6 +142,10 @@ def _stream_turn(events: Iterator[dict[str, Any]], answer_slot: Any, panel_slot:
     try:
         for event in events:
             panel.apply(event)
+            if (event.get("data") or {}).get("reset_draft"):
+                # The output guard rejected the draft; a rewrite streams next (ADR 009).
+                draft = ""
+                answer_slot.markdown(":material/autorenew: *Rewriting the answer…*")
             if event["event"] == "token":
                 draft += event["text"]
                 answer_slot.markdown(render.safe(draft) + " ▌")
@@ -170,6 +174,7 @@ def _stream_turn(events: Iterator[dict[str, Any]], answer_slot: Any, panel_slot:
                 "citations": _citations(answer),
                 "notes": answer.get("notes", []),
                 "unknown_markers": answer.get("unknown_markers", []),
+                "validation": answer.get("validation"),
             }
         )
     else:

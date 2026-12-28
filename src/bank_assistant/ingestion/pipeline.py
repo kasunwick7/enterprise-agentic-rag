@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from bank_assistant.guardrails.injection import is_injection, scan_content
 from bank_assistant.knowledge.chunker import CHUNKER_VERSION, Chunk, Chunker
 from bank_assistant.knowledge.document_store import DocumentStore, StoredDocument, StoredSection
 from bank_assistant.knowledge.models import Catalog, CatalogEntry
@@ -63,6 +64,7 @@ class IngestionReport:
     failed: dict[str, str] = field(default_factory=dict)
     chunks: int = 0
     stale_vectors_deleted: int = 0
+    quarantined_chunks: list[str] = field(default_factory=list)  # chunk ids flagged (ADR 009)
     duration_s: float = 0.0
 
 
@@ -85,6 +87,11 @@ def chunk_metadata(entry: CatalogEntry, chunk: Chunk) -> dict[str, Any]:
         "text": chunk.text,
         "source_file": entry.file,
     }
+    # A chunk that addresses the model (indirect prompt injection) is indexed but marked, so
+    # retrieval withholds it from every model call and the activity panel reports it (ADR 009).
+    # Only flagged chunks carry the key: unflagged metadata is unchanged.
+    if is_injection(scan_content(chunk.text)):
+        reserved["quarantined"] = True
     # Type-specific attributes (service, severity, root_cause_category, ...) become filterable.
     extra = {k: v for k, v in entry.attributes.items() if k not in reserved}
     return {**reserved, **extra}
@@ -120,6 +127,11 @@ class IngestionPipeline:
 
         prepared = await self._prepare_all(catalog, report)
         report.chunks = sum(len(p.chunks) for p in prepared)
+        report.quarantined_chunks = [
+            c.chunk_id for p in prepared for c in p.chunks if is_injection(scan_content(c.text))
+        ]
+        if report.quarantined_chunks:
+            log.warning("ingestion_quarantined", chunks=report.quarantined_chunks)
 
         encoder = BM25Encoder().fit(c.text for p in prepared for c in p.chunks)
 

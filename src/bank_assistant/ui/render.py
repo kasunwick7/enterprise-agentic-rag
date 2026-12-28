@@ -39,6 +39,11 @@ _RESEARCH_ICON = {
     "failed": ":orange[:material/report:]",
     "info": ":material/account_tree:",
 }
+_GUARD_ICON = {
+    "completed": ":green[:material/shield:]",
+    "failed": ":red[:material/gpp_bad:]",
+    "info": ":blue[:material/shield:]",
+}
 _LEVEL_COLOR = {
     "public": "green",
     "internal": "blue",
@@ -148,6 +153,13 @@ def activity_panel(panel: ActivityPanel | None) -> None:
             st.caption(safe(line))
 
     with st.container(border=True):
+        st.markdown("**Guardrails**")
+        if not panel.guards:
+            st.caption("Pending…" if panel.state == "running" else "—")
+        for status, message in panel.guards:
+            st.markdown(f"{_GUARD_ICON.get(status, '')} {safe(message)}")
+
+    with st.container(border=True):
         st.markdown("**Validation**")
         if not panel.validation:
             st.caption("Pending…" if panel.state == "running" else "—")
@@ -187,8 +199,28 @@ def approval_card(action: dict[str, Any]) -> tuple[bool, bool, str]:
     return approve, reject, comment
 
 
+def validation_badge(check: dict[str, Any] | None) -> None:
+    """The output guard's verdict, under the answer."""
+    if not check:
+        return
+    status = check.get("status")
+    if status == "passed" and check.get("grounded"):
+        st.badge("verified against sources", icon=":material/verified:", color="green")
+    elif status == "regenerated":
+        st.badge("rewritten after a failed check", icon=":material/autorenew:", color="blue")
+    elif status == "revised":
+        st.badge("revised by the output guard", icon=":material/edit_note:", color="blue")
+    elif status == "unverified":
+        st.badge("not fully verified", icon=":material/report:", color="orange")
+    elif status == "blocked":
+        st.badge("not answered", icon=":material/block:", color="red")
+    for issue in check.get("issues") or []:
+        st.caption(safe(issue))
+
+
 def assistant_extras(message: dict[str, Any]) -> None:
     """Notes and sources under an assistant answer."""
+    validation_badge(message.get("validation"))
     for note in message.get("notes", []):
         st.caption(f":orange[:material/warning: {safe(note)}]")
     if message.get("unknown_markers"):

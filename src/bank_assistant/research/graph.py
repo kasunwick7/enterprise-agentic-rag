@@ -43,6 +43,7 @@ from bank_assistant.config import ResearchSettings
 from bank_assistant.errors import AppError
 from bank_assistant.graph.context import AgentContext
 from bank_assistant.graph.events import ActivityKind, emit
+from bank_assistant.guardrails.screening import report_quarantine
 from bank_assistant.knowledge.document_store import StoredDocument
 from bank_assistant.llm import ModelHandle
 from bank_assistant.logging_setup import get_logger
@@ -307,6 +308,7 @@ class ResearchGraph:
         sections = workspace.sections()
         if workspace.dropped:
             degraded.append(f"{workspace.dropped} further sections were not read (section limit)")
+        report_quarantine(NODE, workspace.quarantined)
         docs = sorted({s.doc_id for s in sections})
         emit(
             ActivityKind.RESEARCH,

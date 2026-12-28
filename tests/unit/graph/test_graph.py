@@ -36,12 +36,17 @@ async def test_knowledge_question_end_to_end(settings: Settings) -> None:
 
     assert result.intent == "knowledge"
     assert [c.doc_id for c in result.answer.citations] == ["INC-2025-0012", "RBK-PAY-001"]
-    assert result.answer.unknown_markers == ["7"]  # cited a source that was never shown
+    # [7] cited a source that was never shown: the output guard removed it from the answer.
+    assert result.answer.unknown_markers == []
+    assert "[7]" not in result.message
+    assert result.answer.validation is not None
+    assert result.answer.validation.status == "revised"
+    assert "Removed 1 citation(s) to no source." in result.answer.validation.issues
     assert result.answer.citations[0].pages == "1-2"
     assert not result.answer.degraded
     # Tokens stream as a draft and add up to the final message.
     assert sum(isinstance(e, TokenEvent) for e in events) > 3
-    assert streamed(events) == result.message
+    assert streamed(events) == ANSWER + " Also see [7]."  # the draft; final is authoritative
     # The activity feed narrates every stage.
     kinds = {e.kind for e in events if isinstance(e, ActivityEvent)}
     assert {ActivityKind.MEMORY, ActivityKind.ROUTING, ActivityKind.RETRIEVAL} <= kinds
