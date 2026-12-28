@@ -6,8 +6,8 @@ merged; without one the new value replaces the old. We pick a reducer per key on
 - ``messages``: ``add_messages`` appends, replaces by id, and deletes on ``RemoveMessage``
   (used by summarisation).
 - ``evidence``: dedupe by chunk id, keep the better-scored copy, keep it ranked.
-- ``retrievals`` and ``errors``: append-only logs. A node can add to them but cannot erase
-  another agent's record, which limits how far one bad agent can corrupt shared state.
+- ``retrievals``, ``tool_results``, ``errors``: append-only logs. A node can add to them but
+  cannot erase another agent's record, which limits how far one bad agent can corrupt shared state.
 
 State persists across turns (checkpointer), so per-turn keys are reset by ``begin_turn`` with
 ``Overwrite``, which bypasses the reducer.
@@ -28,8 +28,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from bank_assistant.errors import AppError
 from bank_assistant.retrieval.filters import SearchFilters
 from bank_assistant.retrieval.hybrid import Evidence
+from bank_assistant.tools.models import PendingAction, ToolResult
 
-AgentName = Literal["retrieval"]  # grows with the research and tool agents
+AgentName = Literal["retrieval", "tools"]  # grows with the research agent
 
 
 class SearchTask(BaseModel):
@@ -44,6 +45,7 @@ class PlanStep(BaseModel):
 
     agent: AgentName
     searches: list[SearchTask] = Field(default_factory=list)
+    task: str | None = None  # for the tool agent: what to find out or do
 
 
 class RetrievalLog(BaseModel):
@@ -78,9 +80,17 @@ class Citation(BaseModel):
     access_level: str
 
 
+class ToolCitation(BaseModel):
+    marker: str  # the [T1] used in the answer
+    tool: str
+    title: str
+    ok: bool
+
+
 class AnswerInfo(BaseModel):
     citations: list[Citation] = Field(default_factory=list)
-    unknown_markers: list[int] = Field(default_factory=list)  # cited [n] with no such evidence
+    tool_citations: list[ToolCitation] = Field(default_factory=list)
+    unknown_markers: list[str] = Field(default_factory=list)  # cited [n]/[Tn] that don't exist
     degraded: bool = False
     notes: list[str] = Field(default_factory=list)  # e.g. "search was partially unavailable"
 
@@ -122,6 +132,10 @@ class AgentState(TypedDict, total=False):
     replans: int
     evidence: Annotated[list[Evidence], merge_evidence]
     retrievals: Annotated[list[RetrievalLog], operator.add]
+    tool_results: Annotated[list[ToolResult], operator.add]
+    # A write the tool agent wants to make; the approval node pauses the graph until a person
+    # decides. Set by the tool agent, cleared by the approval node.
+    pending_action: PendingAction | None
     errors: Annotated[list[AgentError], operator.add]
     answer: AnswerInfo | None
 
@@ -135,7 +149,10 @@ STATE_TYPES: tuple[type, ...] = (
     RetrievalLog,
     AgentError,
     Citation,
+    ToolCitation,
     AnswerInfo,
+    ToolResult,
+    PendingAction,
     Evidence,
     SearchFilters,
 )

@@ -13,6 +13,7 @@ BadgeColor = Literal["red", "orange", "yellow", "blue", "green", "violet", "gray
 _STATE_BADGE: dict[str, tuple[str, BadgeColor, str]] = {
     "idle": ("Idle", "gray", ":material/radio_button_unchecked:"),
     "running": ("Running", "blue", ":material/progress_activity:"),
+    "paused": ("Waiting for approval", "orange", ":material/pending_actions:"),
     "completed": ("Completed", "green", ":material/check_circle:"),
     "failed": ("Failed", "red", ":material/error:"),
 }
@@ -25,6 +26,12 @@ _CHECK_ICON = {
     "completed": ":green[:material/verified:]",
     "failed": ":orange[:material/report:]",
     "info": ":material/info:",
+}
+_TOOL_ICON = {
+    "started": ":material/progress_activity:",
+    "completed": ":green[:material/build_circle:]",
+    "failed": ":red[:material/cancel:]",
+    "awaiting approval": ":orange[:material/pending_actions:]",
 }
 _LEVEL_COLOR = {
     "public": "green",
@@ -83,7 +90,7 @@ def activity_panel(panel: ActivityPanel | None) -> None:
 
     with st.container(border=True):
         st.markdown("**Tool calls · knowledge search**")
-        if not panel.searches and not panel.tools:
+        if not panel.searches and not panel.tools and not panel.tool_calls:
             st.caption("No tools used for this message.")
         for row in panel.searches:
             if row.hits is None:
@@ -106,6 +113,16 @@ def activity_panel(panel: ActivityPanel | None) -> None:
                 st.caption(f":orange[degraded: {safe(note)}]")
         for line in panel.tools:
             st.caption(safe(line))
+        for call in panel.tool_calls:
+            icon = _TOOL_ICON.get(call.status, "")
+            took = f" · {_ms(call.duration_ms)}" if call.duration_ms is not None else ""
+            st.markdown(f"{icon} **{call.id}** `{call.tool}`{took}")
+            if call.args:
+                st.caption(safe(call.args))
+            if call.error:
+                st.caption(f":red[{safe(call.error)}]")
+            elif call.status == "awaiting approval":
+                st.caption(":orange[waiting for your approval]")
 
     with st.container(border=True):
         st.markdown("**Memory**")
@@ -128,6 +145,30 @@ def activity_panel(panel: ActivityPanel | None) -> None:
         st.error(safe(error), icon=":material/error:")
 
 
+def approval_card(action: dict[str, Any]) -> tuple[bool, bool, str]:
+    """The pending action, its exact arguments, and the decision buttons.
+
+    Returns (approve clicked, reject clicked, comment). The summary and arguments come from
+    the API, which built them from the stored action, not from LLM-written text.
+    """
+    with st.container(border=True):
+        st.markdown("##### :orange[:material/pending_actions:] Approval needed")
+        st.markdown(safe(str(action.get("summary", ""))))
+        expires = str(action.get("expires_at") or "")[:16].replace("T", " ")
+        st.caption(
+            f"Tool `{action.get('tool')}` · result {action.get('id')} · changes bank data"
+            + (f" · expires {expires} UTC" if expires else "")
+        )
+        st.json(action.get("args") or {}, expanded=True)
+        comment = st.text_input("Comment (optional)", max_chars=300, key="approval_comment")
+        left, right = st.columns(2)
+        approve = left.button(
+            "Approve", type="primary", icon=":material/check:", use_container_width=True
+        )
+        reject = right.button("Reject", icon=":material/close:", use_container_width=True)
+    return approve, reject, comment
+
+
 def assistant_extras(message: dict[str, Any]) -> None:
     """Notes and sources under an assistant answer."""
     for note in message.get("notes", []):
@@ -147,6 +188,9 @@ def assistant_extras(message: dict[str, Any]) -> None:
                     p for p in (c.get("section"), f"p. {c['pages']}" if c.get("pages") else "") if p
                 )
                 title = safe(str(c.get("title", "")))
+                if c.get("tool") or str(c.get("marker", "")).startswith("T"):
+                    st.markdown(f"**[{c['marker']}]** :material/build: `{c['doc_id']}` — {title}")
+                    continue
                 st.markdown(f"**[{c['marker']}] {c['doc_id']}** — {title}{badge}")
                 if where:
                     st.caption(safe(where))

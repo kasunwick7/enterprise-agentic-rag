@@ -219,8 +219,8 @@ class FakeApi:
             "permissions": ["chat", "knowledge_search"],
         }
 
-    def history(self, token: str, thread_id: str) -> list[dict[str, Any]]:
-        return []
+    def thread(self, token: str, thread_id: str) -> dict[str, Any]:
+        return {"messages": [], "pending_action": None}
 
     def delete_thread(self, token: str, thread_id: str) -> None: ...
 
@@ -267,3 +267,123 @@ def test_streamlit_app_signs_in_and_answers_with_sources() -> None:
     assert "INC-2026-0004" in text  # the source listing
     assert "Retrieval agent" in text  # the activity panel's execution timeline
     assert "Citations checked" in text
+
+
+# --- tools and approvals -----------------------------------------------------------------------
+
+ACTION = {
+    "id": "T1",
+    "tool": "block_card",
+    "title": "Block card",
+    "args": {"card_id": "CARD-10007", "reason": "reported stolen"},
+    "summary": 'Block card: card_id="CARD-10007", reason="reported stolen"',
+    "step": 1,
+    "requested_at": "2026-12-28T06:00:00+00:00",
+}
+TOOL_TURN: list[dict[str, Any]] = [
+    activity("node", "tool_agent", "Tool agent started", "started"),
+    activity("tool", "tool_agent", "Working on: block CARD-10007", "started", task="block"),
+    activity(
+        "tool", "tool_agent", "Calling Get card", "started", id="T0", tool="get_card", args="x"
+    ),
+    activity(
+        "tool",
+        "tool_agent",
+        "Get card returned (T0, 12 ms)",
+        "completed",
+        id="T0",
+        tool="get_card",
+        ok=True,
+        duration_ms=12.0,
+    ),
+    activity(
+        "tool",
+        "tool_agent",
+        "Approval needed: Block card",
+        id="T1",
+        tool="block_card",
+        approval="requested",
+    ),
+    {"event": "approval", "action": ACTION, "expires_at": "2026-12-28T06:15:00+00:00"},
+]
+
+
+def test_panel_tracks_tool_calls_and_pauses_for_approval() -> None:
+    panel = ActivityPanel(state="running")
+    for event in TOOL_TURN:
+        panel.apply(event)
+    assert panel.state == "paused"
+    assert panel.tools == ["Working on: block CARD-10007"]
+    assert [(r.id, r.tool, r.status) for r in panel.tool_calls] == [
+        ("T0", "get_card", "completed"),
+        ("T1", "block_card", "awaiting approval"),
+    ]
+    assert panel.tool_calls[0].duration_ms == 12.0
+    assert panel.approval == ACTION
+    restored = ActivityPanel.from_snapshot(panel.snapshot())
+    assert restored.tool_calls == panel.tool_calls
+
+    panel.apply(
+        activity(
+            "tool", "approval", "Block card returned (T1, 900 ms)", "completed",
+            id="T1", tool="block_card", ok=True, duration_ms=900.0,
+        )
+    )  # fmt: skip
+    panel.apply({"event": "final", "message": "Blocked [T1].", "answer": {}})
+    assert panel.tool_calls[1].status == "completed"
+    assert panel.approval is None
+    assert panel.state == "completed"
+
+
+class ApprovingApi(FakeApi):
+    def __init__(self) -> None:
+        super().__init__()
+        self.decisions: list[tuple[bool, str]] = []
+
+    def stream_chat(self, token: str, thread_id: str, message: str) -> Iterator[dict[str, Any]]:
+        self.prompts.append(message)
+        yield from TOOL_TURN
+
+    def stream_decision(
+        self, token: str, thread_id: str, approved: bool, comment: str = ""
+    ) -> Iterator[dict[str, Any]]:
+        self.decisions.append((approved, comment))
+        yield {
+            "event": "final",
+            "message": "Card CARD-10007 is now blocked [T1].",
+            "intent": "knowledge",
+            "answer": {
+                "citations": [],
+                "tool_citations": [
+                    {"marker": "T1", "tool": "block_card", "title": "Block card", "ok": True}
+                ],
+                "notes": [],
+                "unknown_markers": [],
+            },
+        }
+
+
+@pytest.mark.usefixtures("static_app_settings")
+def test_streamlit_app_asks_for_approval_then_continues() -> None:
+    api = ApprovingApi()
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.session_state["client_override"] = api
+    at.run()
+    at.button[0].click().run()
+
+    at.chat_input[0].set_value("Block CARD-10007, it was stolen").run()
+    assert not at.exception
+    text = " ".join(m.value for m in at.markdown)
+    assert "Approval needed" in text
+    assert "CARD-10007" in text
+    assert at.chat_input[0].disabled  # no new message while the action waits
+    assert api.decisions == []
+
+    at.text_input(key="approval_comment").set_value("confirmed with the customer")
+    next(b for b in at.button if b.label == "Approve").click().run()
+    assert not at.exception
+    assert api.decisions == [(True, "confirmed with the customer")]
+    text = " ".join(m.value for m in at.markdown)
+    assert "Card CARD-10007 is now blocked [T1]." in text
+    assert "Approval needed" not in text
+    assert not at.chat_input[0].disabled

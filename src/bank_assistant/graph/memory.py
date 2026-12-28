@@ -58,6 +58,8 @@ def begin_turn(state: AgentState) -> dict[str, Any]:
         "replans": 0,
         "evidence": Overwrite([]),
         "retrievals": Overwrite([]),
+        "tool_results": Overwrite([]),
+        "pending_action": None,
         "errors": Overwrite([]),
         "answer": None,
     }

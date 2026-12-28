@@ -36,7 +36,7 @@ async def test_knowledge_question_end_to_end(settings: Settings) -> None:
 
     assert result.intent == "knowledge"
     assert [c.doc_id for c in result.answer.citations] == ["INC-2025-0012", "RBK-PAY-001"]
-    assert result.answer.unknown_markers == [7]  # cited a source that was never shown
+    assert result.answer.unknown_markers == ["7"]  # cited a source that was never shown
     assert result.answer.citations[0].pages == "1-2"
     assert not result.answer.degraded
     # Tokens stream as a draft and add up to the final message.
@@ -317,7 +317,11 @@ async def test_invalid_requests_are_rejected(settings: Settings, message: str, t
 
 async def test_unexpected_failure_becomes_a_safe_error_event(settings: Settings) -> None:
     h = make_harness(settings, router=[plan("greeting")], synthesizer=["hi"])
-    h.service.graph = None  # type: ignore[assignment]  # simulate a broken runtime
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise AttributeError("'NoneType' object has no attribute 'stream'")  # a runtime bug
+
+    h.service.graph.astream = broken  # type: ignore[method-assign,assignment]
     events = await h.turn("hello")
     assert len(events) == 1
     error = events[0]
@@ -344,3 +348,12 @@ async def test_sqlite_checkpoints_survive_a_restart(settings: Settings, tmp_path
         ).values
         assert [m.text for m in state["messages"]] == ["first question", "Answer [1]."]
         assert type(state["evidence"][0]).__name__ == "Evidence"  # typed objects, revived safely
+
+
+async def test_unreadable_memory_becomes_a_dependency_error(settings: Settings) -> None:
+    h = make_harness(settings, router=[plan("greeting")], synthesizer=["hi"])
+    h.service.graph = None  # type: ignore[assignment]  # nothing can read the checkpoints
+    [error] = await h.turn("hello")
+    assert isinstance(error, ErrorEvent)
+    assert error.code == "dependency_unavailable"
+    assert error.retryable

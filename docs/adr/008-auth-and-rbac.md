@@ -48,3 +48,8 @@ able to bypass authorization, even under prompt injection.
 ## Consequences
 - Keycloak adds a container and realm configuration; the static provider keeps tests fast.
 - Policy changes are code changes, so they are reviewed and versioned.
+
+## As built (Phase 6)
+- Tool RBAC is enforced **three** times, not two: the planner and tool agent only see the
+  role's tools, the executor re-checks against the `Principal`, and the MCP server checks a
+  signed actor token itself. See [ADR 012](012-tools-sandbox-approval.md).

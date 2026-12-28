@@ -5,8 +5,11 @@ It turns LangGraph's raw stream into a small, typed event protocol that every fr
 
     activity  what the agents are doing (activity panel)
     token     a piece of the draft answer
+    approval  the run paused: an action waits for the user's decision (``resume_turn``)
     final     the authoritative answer, citations and diagnostics
     error     a safe, user-facing error (never internal details)
+
+A turn ends with exactly one of ``approval``, ``final`` or ``error``.
 
 ``final.message`` is authoritative: the streamed tokens are a draft that later validation (or a
 fallback after a failure) may replace (ADR 009).
@@ -15,6 +18,7 @@ fallback after a failure) may replace (ADR 009).
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import re
 import time
 import uuid
@@ -23,6 +27,7 @@ from typing import Any, Literal, cast
 
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.runnables import RunnableConfig
+from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from bank_assistant import __version__
@@ -32,6 +37,7 @@ from bank_assistant.errors import (
     AppError,
     AuthorizationError,
     ConflictError,
+    DependencyError,
     InvalidRequestError,
     RateLimitExceededError,
 )
@@ -39,10 +45,11 @@ from bank_assistant.graph.builder import AgentGraph
 from bank_assistant.graph.context import AgentContext
 from bank_assistant.graph.events import ActivityEvent, ActivityKind
 from bank_assistant.graph.prompts import PROMPT_VERSION
-from bank_assistant.graph.state import AgentError, AnswerInfo, RetrievalLog
+from bank_assistant.graph.state import AgentError, AgentState, AnswerInfo, RetrievalLog
 from bank_assistant.limits.locks import LocalTurnLocks, TurnLocks
 from bank_assistant.limits.ratelimit import Decision, MemoryRateLimiter, RateLimiter
 from bank_assistant.logging_setup import bind_context, clear_context, get_logger
+from bank_assistant.tools.models import PendingAction, ToolResult
 
 log = get_logger(__name__)
 
@@ -64,7 +71,17 @@ class FinalEvent(BaseModel):
     intent: str | None = None
     answer: AnswerInfo = Field(default_factory=AnswerInfo)
     retrievals: list[RetrievalLog] = Field(default_factory=list)
+    tool_results: list[ToolResult] = Field(default_factory=list)
     errors: list[AgentError] = Field(default_factory=list)
+
+
+class ApprovalEvent(BaseModel):
+    type: Literal["approval"] = "approval"
+    thread_id: str
+    request_id: str
+    action: PendingAction
+    expires_at: str
+    tool_results: list[ToolResult] = Field(default_factory=list)
 
 
 class ErrorEvent(BaseModel):
@@ -75,7 +92,8 @@ class ErrorEvent(BaseModel):
     retryable: bool = False
 
 
-ChatEvent = ActivityEvent | TokenEvent | FinalEvent | ErrorEvent
+ChatEvent = ActivityEvent | TokenEvent | ApprovalEvent | FinalEvent | ErrorEvent
+GraphInput = AgentState | Command[Any]
 
 
 def scoped_thread_id(principal: Principal, thread_id: str) -> str:
@@ -92,6 +110,8 @@ NODE_LABELS = {
     "begin_turn": "Load conversation memory",
     "supervisor": "Supervisor",
     "retrieval_agent": "Retrieval agent",
+    "tool_agent": "Tool agent",
+    "approval": "Human approval",
     "response_agent": "Response agent",
     "summarize_memory": "Summarise memory",
 }
@@ -107,6 +127,7 @@ class ChatService:
         *,
         turn_locks: TurnLocks | None = None,
         rate_limiter: RateLimiter | None = None,
+        clock: Callable[[], dt.datetime] | None = None,
     ) -> None:
         self.graph = graph
         self.settings = settings
@@ -114,6 +135,7 @@ class ChatService:
         # One turn at a time per conversation (limits/locks.py); Redis-backed when scaled out.
         self.turn_locks: TurnLocks = turn_locks or LocalTurnLocks()
         self.rate_limiter: RateLimiter = rate_limiter or MemoryRateLimiter()
+        self.clock = clock or (lambda: dt.datetime.now(dt.UTC))  # injectable for tests
 
     # --- request checks (also called by the API *before* it starts streaming) ---------------
 
@@ -129,6 +151,32 @@ class ChatService:
 
     async def is_busy(self, principal: Principal, thread_id: str) -> bool:
         return await self.turn_locks.is_held(scoped_thread_id(principal, thread_id))
+
+    async def pending_action(self, principal: Principal, thread_id: str) -> PendingAction | None:
+        """The action this conversation is paused on, if any."""
+        config: RunnableConfig = {
+            "configurable": {"thread_id": scoped_thread_id(principal, thread_id)}
+        }
+        try:
+            snapshot = await self.graph.aget_state(config)
+        except Exception as exc:
+            raise DependencyError(
+                f"could not read conversation state: {type(exc).__name__}",
+                user_message="Conversation memory is temporarily unavailable. Please try again.",
+            ) from exc
+        action = snapshot.values.get("pending_action")
+        return action if snapshot.interrupts and isinstance(action, PendingAction) else None
+
+    async def check_not_paused(self, principal: Principal, thread_id: str) -> None:
+        if await self.pending_action(principal, thread_id) is not None:
+            raise ConflictError(
+                f"thread {thread_id} is waiting for an approval",
+                user_message="Please approve or reject the pending action first.",
+            )
+
+    def _expires_at(self, action: PendingAction) -> dt.datetime:
+        requested = dt.datetime.fromisoformat(action.requested_at)
+        return requested + dt.timedelta(seconds=self.settings.tools.approval_ttl_s)
 
     async def check_rate(self, principal: Principal, cost: float) -> Decision | None:
         """Spend ``cost`` from the caller's token bucket, or raise RateLimitExceededError.
@@ -172,18 +220,70 @@ class ChatService:
         request_id: str | None = None,
     ) -> AsyncIterator[ChatEvent]:
         text = self.validate_turn(principal, thread_id, message)
+        try:
+            await self.check_not_paused(principal, thread_id)
+        except DependencyError as exc:  # memory is down: report it like any failed turn
+            yield ErrorEvent(
+                request_id=request_id or "",
+                code=exc.code,
+                message=exc.user_message,
+                retryable=exc.retryable,
+            )
+            return
+        log.info("turn_requested", chars=len(text))
+        async for event in self._run(
+            principal, thread_id, {"messages": [HumanMessage(text)]}, request_id
+        ):
+            yield event
+
+    async def resume_turn(
+        self,
+        principal: Principal,
+        thread_id: str,
+        *,
+        approved: bool,
+        comment: str = "",
+        request_id: str | None = None,
+    ) -> AsyncIterator[ChatEvent]:
+        """Continue a paused turn with the user's decision on the pending action.
+
+        The decision is applied to the action stored in the checkpoint, never to anything the
+        client sends, so a client cannot approve a different action than the one it was shown.
+        An approval that arrives after ``approval_ttl_s`` counts as a rejection.
+        """
+        scoped_thread_id(principal, thread_id)
+        action = await self.pending_action(principal, thread_id)
+        if action is None:
+            raise ConflictError(
+                f"thread {thread_id} has no pending action",
+                user_message="There is no action waiting for approval in this conversation.",
+            )
+        if approved and self.clock() > self._expires_at(action):
+            approved, comment = False, "the approval request expired"
+        log.info("approval_decided", tool=action.tool, approved=approved)
+        resume: Command[Any] = Command(resume={"approved": approved, "comment": comment[:300]})
+        async for event in self._run(principal, thread_id, resume, request_id):
+            yield event
+
+    async def _run(
+        self,
+        principal: Principal,
+        thread_id: str,
+        graph_input: GraphInput,
+        request_id: str | None,
+    ) -> AsyncIterator[ChatEvent]:
         request_id = request_id or uuid.uuid4().hex[:16]
         scoped = scoped_thread_id(principal, thread_id)
         async with self.turn_locks.hold(scoped):
             config = self._config(principal, thread_id, request_id)
             context = AgentContext(principal=principal, request_id=request_id)
             bind_context(request_id=request_id, user_id=principal.user_id, thread_id=thread_id)
-            log.info("turn_started", chars=len(text))
+            log.info("turn_started", resume=isinstance(graph_input, Command))
             started: dict[str, float] = {}
             try:
                 async with asyncio.timeout(self.settings.graph.turn_timeout_s):
                     async for item in self.graph.astream(
-                        {"messages": [HumanMessage(text)]},
+                        graph_input,
                         config,
                         context=context,
                         stream_mode=["messages", "custom", "tasks"],
@@ -192,12 +292,25 @@ class ChatService:
                         event = self._translate(mode, payload, started)
                         if event is not None:
                             yield event
-                    values = (await self.graph.aget_state(config)).values
+                    snapshot = await self.graph.aget_state(config)
+                values = snapshot.values
+                action = values.get("pending_action")
+                if snapshot.interrupts and isinstance(action, PendingAction):
+                    log.info("turn_paused", tool=action.tool, action_id=action.id)
+                    yield ApprovalEvent(
+                        thread_id=thread_id,
+                        request_id=request_id,
+                        action=action,
+                        expires_at=self._expires_at(action).isoformat(),
+                        tool_results=_public(values.get("tool_results", [])),
+                    )
+                    return
                 final = _final_event(values, thread_id, request_id)
                 log.info(
                     "turn_completed",
                     intent=final.intent,
                     citations=len(final.answer.citations),
+                    tools=[r.tool for r in final.tool_results],
                     errors=[e.code for e in final.errors],
                 )
                 yield final
@@ -328,5 +441,12 @@ def _final_event(values: dict[str, Any], thread_id: str, request_id: str) -> Fin
         intent=values.get("intent"),
         answer=values.get("answer") or AnswerInfo(),
         retrievals=values.get("retrievals", []),
+        tool_results=_public(values.get("tool_results", [])),
         errors=values.get("errors", []),
     )
+
+
+def _public(results: list[ToolResult]) -> list[ToolResult]:
+    """Tool results for clients: without the raw structured data (it can be large, and the
+    UI shows the LLM-facing text)."""
+    return [r.model_copy(update={"data": None}) for r in results]

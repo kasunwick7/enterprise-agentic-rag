@@ -5,10 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Annotated, Literal
 
-from fastapi import Depends, Request
+from fastapi import Depends, Path, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from bank_assistant.api.schemas import ChatRequest
+from bank_assistant.api.schemas import THREAD_ID_PATTERN, ApprovalRequest, ChatRequest
 from bank_assistant.auth.principal import Permission, Principal
 from bank_assistant.auth.providers import AuthProvider
 from bank_assistant.errors import (
@@ -100,12 +100,36 @@ async def checked_chat_request(
     dependency, while a proper problem response is still possible.
     """
     service.validate_turn(principal, body.thread_id, body.message)
-    if await service.is_busy(principal, body.thread_id):
+    await _not_busy(service, principal, body.thread_id)
+    await service.check_not_paused(principal, body.thread_id)
+    return body
+
+
+async def _not_busy(service: ChatService, principal: Principal, thread_id: str) -> None:
+    if await service.is_busy(principal, thread_id):
         raise ConflictError(
-            f"turn in progress on {body.thread_id}",
+            f"turn in progress on {thread_id}",
             user_message="I'm still answering your previous message in this conversation.",
         )
+
+
+async def checked_approval(
+    thread_id: Annotated[str, Path(pattern=THREAD_ID_PATTERN)],
+    body: ApprovalRequest,
+    principal: ChatPrincipalDep,
+    service: ServiceDep,
+) -> ApprovalRequest:
+    """Like ``checked_chat_request``: fail with a 4xx before the stream starts."""
+    await _not_busy(service, principal, thread_id)
+    if await service.pending_action(principal, thread_id) is None:
+        raise ConflictError(
+            f"thread {thread_id} has no pending action",
+            user_message="There is no action waiting for approval in this conversation.",
+        )
     return body
+
+
+ApprovalRequestDep = Annotated[ApprovalRequest, Depends(checked_approval)]
 
 
 ChatRequestDep = Annotated[ChatRequest, Depends(checked_chat_request)]

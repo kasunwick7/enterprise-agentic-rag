@@ -76,9 +76,15 @@ class ApiClient:
         body: dict[str, Any] = self._request("GET", "/v1/me", token).json()
         return body
 
+    def thread(self, token: str, thread_id: str) -> dict[str, Any]:
+        """``{"messages": [...], "pending_action": {...} | None}``."""
+        body: dict[str, Any] = self._request(
+            "GET", f"/v1/threads/{thread_id}/messages", token
+        ).json()
+        return body
+
     def history(self, token: str, thread_id: str) -> list[dict[str, Any]]:
-        body = self._request("GET", f"/v1/threads/{thread_id}/messages", token).json()
-        messages: list[dict[str, Any]] = body["messages"]
+        messages: list[dict[str, Any]] = self.thread(token, thread_id)["messages"]
         return messages
 
     def delete_thread(self, token: str, thread_id: str) -> None:
@@ -86,12 +92,20 @@ class ApiClient:
 
     def stream_chat(self, token: str, thread_id: str, message: str) -> Iterator[dict[str, Any]]:
         """Yield the turn's events as dicts (``{"event": "token", "text": ...}``, ...)."""
-        headers = {"Authorization": f"Bearer {token}"}
         payload = {"message": message, "thread_id": thread_id}
+        yield from self._stream(token, "/v1/chat/stream", payload)
+
+    def stream_decision(
+        self, token: str, thread_id: str, approved: bool, comment: str = ""
+    ) -> Iterator[dict[str, Any]]:
+        """Approve or reject the pending action; yields the rest of the paused turn."""
+        payload = {"approved": approved, "comment": comment}
+        yield from self._stream(token, f"/v1/threads/{thread_id}/approval", payload)
+
+    def _stream(self, token: str, path: str, payload: dict[str, Any]) -> Iterator[dict[str, Any]]:
+        headers = {"Authorization": f"Bearer {token}"}
         try:
-            with connect_sse(
-                self._http, "POST", "/v1/chat/stream", json=payload, headers=headers
-            ) as source:
+            with connect_sse(self._http, "POST", path, json=payload, headers=headers) as source:
                 if source.response.is_error:
                     source.response.read()
                     raise ApiError.from_response(source.response)

@@ -16,6 +16,7 @@ dependencies = [
     "langgraph>=1.3.2",
     "langgraph-checkpoint-postgres>=3.3.0",
     "langgraph-checkpoint-sqlite>=3.2.0",
+    "mcp>=2.4.1",
     "pinecone[asyncio]>=10.3.0",
     "psycopg[binary,pool]>=3.3.10",
     "pydantic>=2.14.4",
@@ -37,6 +38,7 @@ bank-chat = "bank_assistant.graph.cli:main"
 bank-api = "bank_assistant.api.cli:main"
 bank-ui = "bank_assistant.ui.cli:main"
 bank-dev-setup = "bank_assistant.devtools.setup:main"
+bank-mcp = "bank_assistant.mcp_server.cli:main"
 
 [project.optional-dependencies]
 openai = [

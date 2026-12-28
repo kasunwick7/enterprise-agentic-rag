@@ -7,6 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from bank_assistant.graph.service import MAX_MESSAGE_CHARS
+from bank_assistant.tools.models import PendingAction
 
 THREAD_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
 
@@ -16,6 +17,16 @@ class ChatRequest(BaseModel):
 
     message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
     thread_id: str = Field(pattern=THREAD_ID_PATTERN, examples=["c-4f2a9b"])
+
+
+class ApprovalRequest(BaseModel):
+    """The user's decision on the action a conversation is paused on. It carries no action
+    details: the server applies it to the action stored in the checkpoint."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    approved: bool
+    comment: str = Field(default="", max_length=300)
 
 
 class MeResponse(BaseModel):
@@ -37,6 +48,7 @@ class MessageOut(BaseModel):
 class ThreadMessages(BaseModel):
     thread_id: str
     messages: list[MessageOut]
+    pending_action: PendingAction | None = None  # set when the conversation waits for approval
 
 
 class HealthResponse(BaseModel):

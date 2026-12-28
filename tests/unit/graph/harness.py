@@ -25,6 +25,7 @@ from bank_assistant.knowledge.models import AccessLevel
 from bank_assistant.llm import LLMFactory
 from bank_assistant.retrieval.filters import SearchFilters
 from bank_assistant.retrieval.hybrid import Evidence, RetrievalDiagnostics, RetrievalResult, Scores
+from bank_assistant.tools.executor import ToolExecutor
 from tests.fakes import ScriptedChatModel
 
 
@@ -52,9 +53,14 @@ def ev(
     )
 
 
-def plan(intent: str = "knowledge", *searches: str | dict[str, Any]) -> str:
+def plan(
+    intent: str = "knowledge", *searches: str | dict[str, Any], tool_task: str | None = None
+) -> str:
     items = [{"query": s} if isinstance(s, str) else s for s in searches]
-    return json.dumps({"intent": intent, "rationale": "test plan", "searches": items})
+    decision: dict[str, Any] = {"intent": intent, "rationale": "test plan", "searches": items}
+    if tool_task:
+        decision["tool_task"] = tool_task
+    return json.dumps(decision)
 
 
 @dataclass
@@ -99,6 +105,17 @@ class Harness:
         who = principal or user(Role.VIEWER)
         return [e async for e in self.service.stream_turn(who, thread, text)]
 
+    async def decide(
+        self,
+        approved: bool,
+        *,
+        principal: Principal,
+        thread: str = "t1",
+        comment: str = "",
+    ) -> list[ChatEvent]:
+        events = self.service.resume_turn(principal, thread, approved=approved, comment=comment)
+        return [e async for e in events]
+
 
 def user(role: Role, user_id: str | None = None) -> Principal:
     uid = user_id or f"u-{role.value}"
@@ -125,6 +142,7 @@ def make_harness(
     graph: GraphSettings | None = None,
     memory: MemorySettings | None = None,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
+    tools: ToolExecutor | None = None,
 ) -> Harness:
     settings = base.model_copy(
         update={
@@ -151,7 +169,7 @@ def make_harness(
     llm = LLMFactory(settings, builder=lambda spec, _s: models[spec.name])
     fake_retriever = retriever or FakeRetriever()
     compiled = compile_graph(
-        GraphDeps(settings=settings, llm=llm, retriever=fake_retriever),
+        GraphDeps(settings=settings, llm=llm, retriever=fake_retriever, tools=tools),
         checkpointer or InMemorySaver(serde=checkpoint_serializer()),
     )
     return Harness(

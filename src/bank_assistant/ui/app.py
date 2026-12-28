@@ -10,11 +10,17 @@ Streamlit re-runs this whole script on every interaction; anything that must sur
 re-run lives in ``st.session_state``. While an answer streams, this script run is busy: if the
 user sends another message, Streamlit stops the run, the HTTP stream closes, and the API
 cancels the abandoned turn.
+
+Human in the loop: when a turn ends with an ``approval`` event, the conversation is paused.
+The app shows an approval card instead of the chat input; Approve or Reject streams the rest
+of the same turn from ``/v1/threads/{id}/approval``. The card comes back after a reload,
+because the pending action is part of the thread the API returns.
 """
 
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 import streamlit as st
@@ -50,6 +56,7 @@ for key, default in (
     ("panel", None),
     ("threads", {}),
     ("expired", False),
+    ("pending", None),  # the action the conversation is paused on, from the API
 ):
     ss.setdefault(key, default)
 if ss.thread_id is None:
@@ -88,14 +95,17 @@ def _reset_conversation(thread_id: str | None = None) -> None:
     ss.thread_id = thread_id or _new_thread_id()
     ss.messages = []
     ss.panel = None
+    ss.pending = None
 
 
 def _load_history() -> None:
     try:
-        history = client.history(ss.token, ss.thread_id)
+        thread = client.thread(ss.token, ss.thread_id)
     except ApiError as exc:
         _api_failed(exc)
-        history = []
+        thread = {"messages": []}
+    history = thread.get("messages", [])
+    ss.pending = thread.get("pending_action")
     ss.messages = [
         {
             "role": m["role"],
@@ -108,6 +118,65 @@ def _load_history() -> None:
         for m in history
     ]
     ss.panel = None
+
+
+def _citations(answer: dict[str, Any]) -> list[dict[str, Any]]:
+    """Document citations, then tool results cited as [T1], in one source list."""
+    tools = [
+        {"marker": c["marker"], "doc_id": c["tool"], "title": c["title"], "tool": True}
+        for c in answer.get("tool_citations", [])
+    ]
+    return [*answer.get("citations", []), *tools]
+
+
+def _stream_turn(events: Iterator[dict[str, Any]], answer_slot: Any, panel_slot: Any) -> None:
+    """Consume one turn's events: draft tokens, the live panel, then the outcome."""
+    panel = ActivityPanel(state="running")
+    if ss.panel and ss.pending:  # resuming: continue the paused turn's panel
+        panel = ActivityPanel.from_snapshot(ss.panel)
+        panel.state = "running"
+    draft = ""
+    final: dict[str, Any] | None = None
+    approval: dict[str, Any] | None = None
+    failure: str | None = None
+    try:
+        for event in events:
+            panel.apply(event)
+            if event["event"] == "token":
+                draft += event["text"]
+                answer_slot.markdown(render.safe(draft) + " ▌")
+                continue
+            if event["event"] == "final":
+                final = event
+            elif event["event"] == "approval":
+                approval = event
+            elif event["event"] == "error":
+                failure = event["message"]
+            with panel_slot.container():
+                render.activity_panel(panel)
+    except ApiError as exc:
+        failure = _api_failed(exc)
+        panel.apply({"event": "error", "message": exc.message})
+
+    ss.pending = None
+    if approval is not None:
+        ss.pending = {**approval["action"], "expires_at": approval.get("expires_at")}
+    elif final is not None:
+        answer = final["answer"]
+        ss.messages.append(
+            {
+                "role": "assistant",
+                "content": final["message"],  # authoritative; the draft may differ (ADR 009)
+                "citations": _citations(answer),
+                "notes": answer.get("notes", []),
+                "unknown_markers": answer.get("unknown_markers", []),
+            }
+        )
+    else:
+        ss.messages.append(
+            {"role": "assistant", "content": failure or "No answer was produced.", "error": True}
+        )
+    ss.panel = panel.snapshot()
 
 
 # --- sign in -----------------------------------------------------------------------------------
@@ -182,8 +251,9 @@ with st.sidebar:
     if ss.threads:
         ids = list(ss.threads)
         current = ids.index(ss.thread_id) if ss.thread_id in ids else None
+        titles = dict(ss.threads)  # bound now: the label function may run outside the script
         picked = st.selectbox(
-            "Conversations", ids, index=current, format_func=lambda t: ss.threads[t]
+            "Conversations", ids, index=current, format_func=lambda t: titles.get(t, t)
         )
         if picked and picked != ss.thread_id:
             ss.thread_id = picked
@@ -213,7 +283,8 @@ with st.sidebar:
 st.markdown("### :material/account_balance: Helix Assist")
 st.caption(
     f"{settings.bank_name} · ask about policies, architecture, runbooks, incidents, product "
-    "specifications and meeting notes. Answers cite their sources."
+    "specifications and meeting notes, or (analysts and admins) live service and transaction "
+    "data. Answers cite their sources."
 )
 if ss.expired:
     with st.container(border=True):
@@ -241,7 +312,26 @@ with panel_col:
     with panel_slot.container():
         render.activity_panel(ActivityPanel.from_snapshot(ss.panel) if ss.panel else None)
 
-prompt = st.chat_input("Ask Helix Assist…")
+decision: bool | None = None
+if ss.pending:
+    with chat_col:
+        approve, reject, comment = render.approval_card(ss.pending)
+    decision = True if approve else False if reject else None
+    if decision is not None:
+        with chat_col, st.chat_message("assistant"):
+            answer_slot = st.empty()
+            answer_slot.markdown(":gray[Continuing…]" if decision else ":gray[Cancelling…]")
+        _stream_turn(
+            client.stream_decision(ss.token, ss.thread_id, decision, comment),
+            answer_slot,
+            panel_slot,
+        )
+        st.rerun()
+
+prompt = st.chat_input(
+    "Approve or reject the pending action first" if ss.pending else "Ask Helix Assist…",
+    disabled=bool(ss.pending),
+)
 if prompt:
     ss.messages.append({"role": "user", "content": prompt})
     ss.threads.setdefault(ss.thread_id, prompt[:40] + ("…" if len(prompt) > 40 else ""))
@@ -251,42 +341,5 @@ if prompt:
         with st.chat_message("assistant"):
             answer_slot = st.empty()
             answer_slot.markdown(":gray[Thinking…]")
-
-    panel = ActivityPanel(state="running")
-    draft = ""
-    final: dict[str, Any] | None = None
-    failure: str | None = None
-    try:
-        for event in client.stream_chat(ss.token, ss.thread_id, prompt):
-            panel.apply(event)
-            if event["event"] == "token":
-                draft += event["text"]
-                answer_slot.markdown(render.safe(draft) + " ▌")
-                continue
-            if event["event"] == "final":
-                final = event
-            elif event["event"] == "error":
-                failure = event["message"]
-            with panel_slot.container():
-                render.activity_panel(panel)
-    except ApiError as exc:
-        failure = _api_failed(exc)
-        panel.apply({"event": "error", "message": exc.message})
-
-    if final is not None:
-        answer = final["answer"]
-        ss.messages.append(
-            {
-                "role": "assistant",
-                "content": final["message"],  # authoritative; the draft may differ (ADR 009)
-                "citations": answer["citations"],
-                "notes": answer["notes"],
-                "unknown_markers": answer["unknown_markers"],
-            }
-        )
-    else:
-        ss.messages.append(
-            {"role": "assistant", "content": failure or "No answer was produced.", "error": True}
-        )
-    ss.panel = panel.snapshot()
+    _stream_turn(client.stream_chat(ss.token, ss.thread_id, prompt), answer_slot, panel_slot)
     st.rerun()

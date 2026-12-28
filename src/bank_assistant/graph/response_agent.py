@@ -2,7 +2,8 @@
 
 The answer is streamed token by token (LangGraph's ``messages`` stream picks up tokens from the
 ``synthesizer`` call). Citations are then resolved from the ``[n]`` markers in the text back to
-the evidence that was shown, so the UI can link every claim to a document, section and page.
+the evidence that was shown, so the UI can link every claim to a document, section and page;
+``[T1]`` markers resolve to tool results the same way.
 Markers that point at nothing are recorded; the output guard (Phase 8) will act on them.
 """
 
@@ -24,25 +25,40 @@ from bank_assistant.graph.prompts import (
     RESPONSE_USER,
     answer_message,
     render_documents,
+    render_tool_results,
     with_sources,
 )
-from bank_assistant.graph.state import AgentState, AnswerInfo, Citation
+from bank_assistant.graph.state import AgentState, AnswerInfo, Citation, ToolCitation
 from bank_assistant.graph.supervisor import latest_question
 from bank_assistant.llm import ModelHandle
 from bank_assistant.retrieval.hybrid import Evidence
+from bank_assistant.tools.models import ToolResult
 
 NODE = "response_agent"
-_MARKER = re.compile(r"\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]")  # [2] and [1, 3]
+# [2], [1, 3], [T1] and mixed [2, T1]
+_MARKER = re.compile(r"\[(T?\d{1,2}(?:\s*,\s*T?\d{1,2})*)\]")
 
 
-def extract_citations(text: str, evidence: Sequence[Evidence]) -> AnswerInfo:
-    used: list[int] = []
+def extract_citations(
+    text: str, evidence: Sequence[Evidence], tool_results: Sequence[ToolResult] = ()
+) -> AnswerInfo:
+    used: list[str] = []
     for match in _MARKER.finditer(text):
-        for n in match.group(1).split(","):
-            if (num := int(n)) not in used:
-                used.append(num)
-    citations, unknown = [], []
-    for n in used:
+        for item in match.group(1).split(","):
+            if (marker := item.strip()) not in used:
+                used.append(marker)
+    citations, tool_citations, unknown = [], [], []
+    results = {r.id: r for r in tool_results}
+    for marker in used:
+        if marker.startswith("T"):
+            if (r := results.get(marker)) is not None:
+                tool_citations.append(
+                    ToolCitation(marker=marker, tool=r.tool, title=r.title, ok=r.ok)
+                )
+            else:
+                unknown.append(marker)
+            continue
+        n = int(marker)
         if 1 <= n <= len(evidence):
             e = evidence[n - 1]
             pages = (
@@ -60,8 +76,8 @@ def extract_citations(text: str, evidence: Sequence[Evidence]) -> AnswerInfo:
                 )
             )
         else:
-            unknown.append(n)
-    return AnswerInfo(citations=citations, unknown_markers=unknown)
+            unknown.append(marker)
+    return AnswerInfo(citations=citations, tool_citations=tool_citations, unknown_markers=unknown)
 
 
 def degradation_notes(state: AgentState) -> list[str]:
@@ -74,6 +90,11 @@ def degradation_notes(state: AgentState) -> list[str]:
         notes.append("Search ran in a reduced mode, so results may be less precise.")
     if any(e.node == "supervisor" for e in errors):
         notes.append("Request planning was unavailable; a direct search was used.")
+    results = state.get("tool_results", [])
+    if any(e.node == "tool_agent" for e in errors) or any(
+        not r.ok and r.approval != "rejected" for r in results
+    ):
+        notes.append("Some tool calls failed, so the operational data may be incomplete.")
     return notes
 
 
@@ -85,37 +106,45 @@ class ResponseAgent:
 
     async def __call__(self, state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
         evidence = state.get("evidence", [])[: self.settings.max_evidence]
+        results = state.get("tool_results", [])
         notes = degradation_notes(state)
+        sources = f"{len(evidence)} passages" + (
+            f" and {len(results)} tool results" if results else ""
+        )
         emit(
             ActivityKind.RESPONSE,
             NODE,
-            f"Writing the answer from {len(evidence)} passages",
+            f"Writing the answer from {sources}",
             "started",
             evidence=len(evidence),
+            tool_results=len(results),
         )
-        reply = await self._llm.ainvoke(self._prompt(state, runtime.context, evidence, notes))
+        prompt = self._prompt(state, runtime.context, evidence, results, notes)
+        reply = await self._llm.ainvoke(prompt)
         text = reply.text.strip()
         if not text:
             raise LLMOutputError("synthesizer returned an empty answer")
 
-        answer = extract_citations(text, evidence)
+        answer = extract_citations(text, evidence, results)
         answer.notes = notes
         answer.degraded = bool(notes)
         emit(
             ActivityKind.VALIDATION,
             NODE,
-            f"Citations checked: {len(answer.citations)} valid, "
+            f"Citations checked: {len(answer.citations) + len(answer.tool_citations)} valid, "
             f"{len(answer.unknown_markers)} pointing to no source",
             "failed" if answer.unknown_markers else "completed",
-            valid=len(answer.citations),
+            valid=len(answer.citations) + len(answer.tool_citations),
             unknown=answer.unknown_markers,
         )
         emit(
             ActivityKind.RESPONSE,
             NODE,
-            f"Draft answer ready with {len(answer.citations)} citations",
+            f"Draft answer ready with {len(answer.citations) + len(answer.tool_citations)} "
+            "citations",
             "completed",
-            citations=[c.doc_id for c in answer.citations],
+            citations=[c.doc_id for c in answer.citations]
+            + [c.marker for c in answer.tool_citations],
             unknown_markers=answer.unknown_markers,
         )
         return {
@@ -129,6 +158,7 @@ class ResponseAgent:
         state: AgentState,
         ctx: AgentContext,
         evidence: Sequence[Evidence],
+        results: Sequence[ToolResult],
         notes: list[str],
     ) -> list[AnyMessage]:
         p = ctx.principal
@@ -154,6 +184,7 @@ class ResponseAgent:
             HumanMessage(
                 RESPONSE_USER.format(
                     documents=render_documents(evidence),
+                    tool_results=render_tool_results(results),
                     notes=note_text + "\n" if note_text else "",
                     question=latest_question(messages),
                 )
@@ -165,7 +196,11 @@ class ResponseAgent:
 def fallback_answer(state: AgentState, reason: str) -> AgentState:
     """Used when the synthesizer fails: still useful, still cited, clearly degraded."""
     evidence = state.get("evidence", [])[:5]
+    results = state.get("tool_results", [])
     lines = ["I'm sorry, I couldn't generate a full answer right now."]
+    if done := [r for r in results if r.approval == "approved" and r.ok]:
+        lines.append("These approved actions were completed:")
+        lines.extend(f"- [{r.id}] {r.title}" for r in done)
     if evidence:
         lines.append("These documents look most relevant to your question:")
         seen: set[str] = set()
@@ -175,7 +210,7 @@ def fallback_answer(state: AgentState, reason: str) -> AgentState:
                 lines.append(f"- [{n}] {e.doc_id}: {e.title} ({e.section})")
     lines.append("Please try again in a moment.")
     text = "\n".join(lines)
-    answer = extract_citations(text, evidence)
+    answer = extract_citations(text, evidence, results)
     answer.degraded = True
     answer.notes = [*degradation_notes(state), f"Answer generation failed: {reason}"]
     return {"messages": [_stored(text, answer)], "answer": answer}
@@ -184,5 +219,5 @@ def fallback_answer(state: AgentState, reason: str) -> AgentState:
 def _stored(text: str, answer: AnswerInfo) -> AIMessage:
     sources = [
         {"marker": str(c.marker), "doc_id": c.doc_id, "title": c.title} for c in answer.citations
-    ]
+    ] + [{"marker": c.marker, "doc_id": c.tool, "title": c.title} for c in answer.tool_citations]
     return answer_message(text, sources, NODE)

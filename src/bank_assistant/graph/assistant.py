@@ -18,8 +18,30 @@ from bank_assistant.limits.ratelimit import (
 )
 from bank_assistant.limits.redis_client import open_redis
 from bank_assistant.llm import LLMFactory
+from bank_assistant.logging_setup import get_logger
 from bank_assistant.observability import configure_tracing
 from bank_assistant.retrieval.factory import build_retriever, open_indexes
+from bank_assistant.tools.executor import ToolExecutor
+from bank_assistant.tools.mcp_client import McpToolSource
+from bank_assistant.tools.sandbox import DockerSandbox, build_sandbox
+
+log = get_logger(__name__)
+
+
+def build_tools(settings: Settings, checks: dict[str, HealthCheck]) -> ToolExecutor | None:
+    t = settings.tools
+    if not t.enabled:
+        return None
+    mcp: McpToolSource | None = None
+    if t.mcp.actor_secret is None:
+        log.warning("mcp_disabled", reason="TOOLS__MCP__ACTOR_SECRET is not set")
+    else:
+        mcp = McpToolSource(t.mcp.url, timeout_s=t.mcp.timeout_s, catalog_ttl_s=t.mcp.catalog_ttl_s)
+        checks["mcp_server"] = mcp.ping
+    sandbox = build_sandbox(t.sandbox)
+    if isinstance(sandbox, DockerSandbox):
+        checks["sandbox"] = sandbox.ping
+    return ToolExecutor(t, mcp=mcp, sandbox=sandbox)
 
 
 @asynccontextmanager
@@ -30,10 +52,15 @@ async def open_assistant(settings: Settings) -> AsyncIterator[ChatService]:
     async with AsyncExitStack() as stack:
         indexes = await stack.enter_async_context(open_indexes(settings))
         saver = await stack.enter_async_context(open_checkpointer(settings.memory))
-        deps = GraphDeps(settings=settings, llm=llm, retriever=build_retriever(settings, indexes))
         checks: dict[str, HealthCheck] = {
             "checkpointer": lambda: saver.aget_tuple({"configurable": {"thread_id": "health"}}),
         }
+        deps = GraphDeps(
+            settings=settings,
+            llm=llm,
+            retriever=build_retriever(settings, indexes),
+            tools=build_tools(settings, checks),
+        )
         if indexes.dense is not None:
             checks["vector_store"] = indexes.dense.namespace_counts
 

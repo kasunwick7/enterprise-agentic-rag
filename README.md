@@ -69,6 +69,8 @@ Full stack (needs Docker Desktop):
 ```bash
 uv run bank-dev-setup                                 # once: random local secrets (git-ignored)
 docker compose -f infra/compose.yaml up -d --wait     # Postgres, Redis, Keycloak
+docker build -t helix-sandbox:1 infra/sandbox         # once: the Python analysis sandbox
+uv run bank-mcp     # enterprise MCP server on http://127.0.0.1:8100/mcp
 uv run bank-api     # FastAPI on http://127.0.0.1:8000 (OpenAPI docs at /docs)
 uv run bank-ui      # Streamlit on http://localhost:8501, talks to the API
 ```
@@ -79,16 +81,18 @@ Click **Sign in with Helix SSO** and log in on Keycloak as `mei.lin` (viewer), `
 is at http://localhost:8080 (user `admin`, password `KC_BOOTSTRAP_ADMIN_PASSWORD`).
 See [ADR 011](docs/adr/011-local-infrastructure.md).
 
-Without Docker, skip the first two commands: the app falls back to hard-coded demo users,
-SQLite and in-process rate limits.
+Without Docker, skip the compose and build commands: the app falls back to hard-coded demo
+users, SQLite and in-process rate limits; set `TOOLS__SANDBOX__MODE=local` for analysis without
+container isolation (refused in `prod`).
 
 Each answer
 streams in the chat while the **Agent activity** panel shows the active LangGraph node and each
 node's duration, the supervisor's plan, knowledge-search calls with hits and relevance, memory
 updates, citation checks and response status. Sources are listed under every answer.
 
-API: `POST /v1/chat/stream` (SSE: `activity`, `token`, `final`, `error`), `POST /v1/chat`,
-`GET|DELETE /v1/threads/{id}[/messages]`, `GET /v1/me`, `GET /health/live|ready`. Errors are RFC
+API: `POST /v1/chat/stream` (SSE: `activity`, `token`, `approval`, `final`, `error`),
+`POST /v1/threads/{id}/approval` (SSE), `POST /v1/chat`, `GET|DELETE /v1/threads/{id}[/messages]`,
+`GET /v1/me`, `GET /health/live|ready`. Errors are RFC
 9457 problem documents. Authenticate with `Authorization: Bearer <access token>`. Every `/v1` call
 spends from the caller's token bucket (a chat turn 1, reads 0.1); responses carry
 `X-RateLimit-Limit/Remaining`, and a refusal is 429 with `Retry-After`.
@@ -102,6 +106,27 @@ curl -N http://127.0.0.1:8000/v1/chat/stream -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" -d '{"message": "INC-2026-0015 action items", "thread_id": "demo"}'
 ```
 
+## Enterprise tools and approvals
+
+Analysts and admins also get live operational data from the MCP server (all fictional, seeded,
+and consistent with the incident reports): service health, daily transaction statistics,
+tickets. Analysts can have the numbers analysed by Python in a throwaway Docker container with
+no network. Admins can look up cards and the audit log, and block cards or update tickets, but
+those writes **pause the turn**: the UI shows an approval card with the exact arguments, and the
+action runs only after **Approve** (a rejection or a 15-minute timeout cancels it). Every write
+attempt lands in the server's audit log.
+
+| Try (as)                                                                                    | What happens                                                 |
+|---------------------------------------------------------------------------------------------|--------------------------------------------------------------|
+| "Worst payment-gateway failure day in the last week of Jan 2026, and why?" (analyst)        | live stats [T1] + incident report [1] in one answer          |
+| "Compare instant-payments-hub failure rates, March vs August 2026" (analyst)                | two stats calls, then pandas in the sandbox [T3]             |
+| "Block card CARD-10007, the customer reported it stolen" (admin)                            | approval card → Approve → blocked, audited                   |
+| the same as an analyst                                                                      | no tool: the planner is never shown admin tools              |
+
+Tools are allow-listed in `tools/policy.py`, and RBAC is checked by the planner's view of the
+tools, the executor, and the MCP server itself. See
+[ADR 012](docs/adr/012-tools-sandbox-approval.md).
+
 ## Chat (terminal)
 
 ```bash
@@ -111,8 +136,9 @@ uv run bank-chat --role viewer --quiet   # hide the agent activity feed
 
 ```
 START → begin_turn → supervisor ⇄ retrieval_agent
-                          │
-                          ▼
+                          │   ⇅
+                          │  tool_agent ──(write requested)──▶ approval ──▶ supervisor
+                          ▼                              (pauses for a person)
                     response_agent → [summarize_memory] → END
 ```
 
@@ -137,7 +163,10 @@ src/bank_assistant/
   ingestion/         incremental, crash-safe ingestion pipeline + CLI
   retrieval/         embeddings, BM25, Pinecone adapter, filters, fusion, rerank, hybrid
   evaluation/        retrieval eval (hit@k, recall, MRR, access violations)
-  auth/              principal, RBAC policy, static and Keycloak (JWT/JWKS) providers
+  auth/              principal, RBAC policy, static and Keycloak (JWT/JWKS) providers,
+                     actor tokens for the MCP server
+  mcp_server/        enterprise MCP server: seeded data store, tools, CLI (bank-mcp)
+  tools/             tool policy (allowlist), MCP client, executor (RBAC), Docker sandbox
   limits/            token-bucket rate limiter and turn locks (in-process and Redis)
   aio.py             event-loop choice (selector loop on Windows for psycopg)
   devtools/          bank-dev-setup: local secrets for the Docker services

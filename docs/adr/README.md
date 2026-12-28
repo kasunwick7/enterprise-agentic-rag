@@ -17,3 +17,4 @@ gets a new ADR that supersedes the old one.
 | 009 | [Security guardrails](009-guardrails.md)                        | Accepted |
 | 010 | [Streaming, rate limiting and resilience](010-streaming-ratelimit-resilience.md) | Accepted |
 | 011 | [Local infrastructure with Docker Compose](011-local-infrastructure.md) | Accepted |
+| 012 | [Enterprise tools, the analysis sandbox and human approval](012-tools-sandbox-approval.md) | Accepted |

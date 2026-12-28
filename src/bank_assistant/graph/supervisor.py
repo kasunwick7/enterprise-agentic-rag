@@ -3,7 +3,9 @@
 A naive supervisor calls the LLM after every agent step ("what next?"). That doubles latency and
 free-tier quota for the common case where the first plan was fine. Instead (plan-and-execute):
 
-1. First visit of a turn: one ``router``-slot call returns intent + searches (the plan).
+1. First visit of a turn: one ``router``-slot call returns intent, searches and an optional
+   ``tool_task`` for the tool agent (the plan). The planner only hears about the tools the
+   user's role may use, so it cannot plan a step the user is not allowed to run.
 2. Each later visit: deterministic code dispatches the next step.
 3. Only if the evidence turns out weak does it call the LLM again, with feedback about what was
    searched and found, bounded by ``max_replans``.
@@ -33,10 +35,13 @@ from bank_assistant.knowledge.models import Department, DocumentType
 from bank_assistant.llm import ModelHandle
 from bank_assistant.logging_setup import get_logger
 from bank_assistant.retrieval.filters import FilterableAttribute, SearchFilters
+from bank_assistant.tools.executor import ToolExecutor
+from bank_assistant.tools.models import ToolSpec
 
 log = get_logger(__name__)
 NODE = "supervisor"
-Next = Literal["retrieval_agent", "response_agent"]
+Next = Literal["retrieval_agent", "tool_agent", "response_agent"]
+AGENT_NODES: dict[str, Next] = {"retrieval": "retrieval_agent", "tools": "tool_agent"}
 Intent = Literal["knowledge", "follow_up", "greeting", "out_of_scope"]
 
 
@@ -64,6 +69,9 @@ class SupervisorDecision(BaseModel):
     intent: Intent
     rationale: str = Field(description="one short sentence explaining the plan")
     searches: list[PlannedSearch] = Field(default_factory=list)
+    tool_task: str | None = Field(
+        default=None, description="instruction for the enterprise tools, or null"
+    )
 
 
 def to_search_filters(planned: PlannedFilters | None) -> tuple[SearchFilters | None, list[str]]:
@@ -147,10 +155,17 @@ def latest_question(messages: list[AnyMessage]) -> str:
 
 
 class Supervisor:
-    def __init__(self, planner: ModelHandle, settings: GraphSettings, bank_name: str) -> None:
+    def __init__(
+        self,
+        planner: ModelHandle,
+        settings: GraphSettings,
+        bank_name: str,
+        tools: ToolExecutor | None = None,
+    ) -> None:
         self._planner = planner.structured(SupervisorDecision)
         self.settings = settings
         self.bank_name = bank_name
+        self.tools = tools
 
     async def __call__(self, state: AgentState, runtime: Runtime[AgentContext]) -> Command[Next]:
         ctx = runtime.context
@@ -159,8 +174,9 @@ class Supervisor:
 
         if state.get("intent") is None:  # first visit this turn: make the plan
             emit(ActivityKind.ROUTING, NODE, "Planning how to answer", "started")
-            decision, errors = await self._decide(state, ctx, feedback=None)
-            plan = self._to_plan(decision, ctx)
+            catalog = await self.tools.catalog(ctx.principal) if self.tools else []
+            decision, errors = await self._decide(state, ctx, feedback=None, tools=catalog)
+            plan = self._to_plan(decision, ctx, tools_allowed=bool(catalog))
             update = {"intent": decision.intent, "errors": errors}
             self._announce(decision, plan)
             if decision.intent == "follow_up" and (previous := state.get("previous_evidence")):
@@ -174,7 +190,9 @@ class Supervisor:
         elif not plan and self._needs_replan(state):
             emit(ActivityKind.ROUTING, NODE, "Evidence is weak, re-planning", "started")
             decision, errors = await self._decide(state, ctx, feedback=self._feedback(state))
-            plan = self._to_plan(decision, ctx)
+            # A re-plan is about weak *search* results: tool steps already ran and are not
+            # repeated (an action could otherwise be requested twice).
+            plan = self._to_plan(decision, ctx, tools_allowed=False)
             update = {"replans": state.get("replans", 0) + 1, "errors": errors}
             self._announce(decision, plan)
 
@@ -184,9 +202,10 @@ class Supervisor:
             plan = []
         if plan:
             step, *rest = plan
-            emit(ActivityKind.ROUTING, NODE, f"Routing to the {step.agent} agent", "completed")
+            label = "tool" if step.agent == "tools" else step.agent
+            emit(ActivityKind.ROUTING, NODE, f"Routing to the {label} agent", "completed")
             return Command(
-                goto="retrieval_agent",
+                goto=AGENT_NODES[step.agent],
                 update={**update, "plan": rest, "active_step": step, "step_count": steps + 1},
             )
         emit(ActivityKind.ROUTING, NODE, "Routing to the response agent", "completed")
@@ -195,7 +214,11 @@ class Supervisor:
     # --- planning -----------------------------------------------------------------------------
 
     async def _decide(
-        self, state: AgentState, ctx: AgentContext, feedback: str | None
+        self,
+        state: AgentState,
+        ctx: AgentContext,
+        feedback: str | None,
+        tools: list[ToolSpec] | None = None,
     ) -> tuple[SupervisorDecision, list[AgentError]]:
         messages = state.get("messages", [])
         question = latest_question(messages)
@@ -210,6 +233,7 @@ class Supervisor:
                     role=p.role.value,
                     department=p.department.value if p.department else None,
                     max_searches=self.settings.max_searches_per_step,
+                    tools=tools or [],
                 )
             ),
             HumanMessage(
@@ -233,7 +257,19 @@ class Supervisor:
                 )
             return fallback, [error]
 
-    def _to_plan(self, decision: SupervisorDecision, ctx: AgentContext) -> list[PlanStep]:
+    def _to_plan(
+        self, decision: SupervisorDecision, ctx: AgentContext, *, tools_allowed: bool
+    ) -> list[PlanStep]:
+        plan = self._search_plan(decision, ctx)
+        task = (decision.tool_task or "").strip()
+        if task and decision.intent in ("knowledge", "follow_up"):
+            if tools_allowed:
+                plan.append(PlanStep(agent="tools", task=task[:1000]))
+            else:
+                emit(ActivityKind.ROUTING, NODE, "Tool step skipped: no tools for this request")
+        return plan
+
+    def _search_plan(self, decision: SupervisorDecision, ctx: AgentContext) -> list[PlanStep]:
         if not decision.searches:
             return []
         if not ctx.principal.can(Permission.KNOWLEDGE_SEARCH):
@@ -265,6 +301,7 @@ class Supervisor:
                 for step in plan
                 for t in step.searches
             ],
+            tool_task=next((s.task for s in plan if s.agent == "tools"), None),
         )
 
     # --- re-planning --------------------------------------------------------------------------

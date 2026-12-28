@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -184,7 +185,11 @@ async def test_non_streaming_chat_and_conversation_history(settings: Settings) -
 
 async def test_failed_turn_maps_to_a_problem_on_the_json_endpoint(settings: Settings) -> None:
     h = answering_harness(settings)
-    h.service.graph = None  # type: ignore[assignment]
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("graph exploded")
+
+    h.service.graph.astream = broken  # type: ignore[method-assign]
     async with api_client(settings, h) as client:
         response = await client.post(
             "/v1/chat", json={"message": "Why?", "thread_id": "c-1"}, headers=VIEWER
@@ -232,3 +237,65 @@ def test_permission_guard() -> None:
     assert require(Permission.CHAT)(viewer) is viewer
     with pytest.raises(AuthorizationError):
         require(Permission.ADMIN_TOOLS)(viewer)
+
+
+# --- human in the loop -------------------------------------------------------------------------
+
+ADMIN = {"Authorization": "Bearer dev-token-aisha"}
+
+
+async def test_approval_flow_over_http(settings: Settings, tmp_path: Path) -> None:
+    from tests.fakes import tool_calls
+    from tests.unit.tools.support import executor
+
+    tools, db = executor(tmp_path)
+    block = {"card_id": "CARD-10009", "reason": "reported stolen by the customer"}
+    h = make_harness(
+        settings,
+        router=[plan("knowledge", tool_task="Block card CARD-10009")],
+        worker=[tool_calls(("block_card", block))],
+        synthesizer=["Card CARD-10009 is blocked [T1]."],
+        tools=tools,
+    )
+    async with api_client(settings, h) as client:
+        # Nothing is pending yet: a decision is a conflict, refused before any stream.
+        early = await client.post(
+            "/v1/threads/c-1/approval", json={"approved": True}, headers=ADMIN
+        )
+        assert early.status_code == 409
+
+        response = await client.post(
+            "/v1/chat/stream",
+            json={"message": "Block CARD-10009", "thread_id": "c-1"},
+            headers=ADMIN,
+        )
+        events = parse_sse(response.text)
+        assert events[-1]["event"] == "approval"
+        assert events[-1]["action"]["args"] == block
+        assert db.card("CARD-10009")["status"] == "active"  # type: ignore[index]
+
+        thread = (await client.get("/v1/threads/c-1/messages", headers=ADMIN)).json()
+        assert thread["pending_action"]["tool"] == "block_card"
+        blocked = await client.post(
+            "/v1/chat/stream", json={"message": "hi", "thread_id": "c-1"}, headers=ADMIN
+        )
+        assert blocked.status_code == 409
+        # The body carries only the decision; extra fields (a different action) are refused.
+        forged = await client.post(
+            "/v1/threads/c-1/approval",
+            json={"approved": True, "args": {"card_id": "CARD-10001"}},
+            headers=ADMIN,
+        )
+        assert forged.status_code == 422
+
+        resumed = await client.post(
+            "/v1/threads/c-1/approval", json={"approved": True}, headers=ADMIN
+        )
+        final_event = parse_sse(resumed.text)[-1]
+        assert final_event["event"] == "final"
+        assert final_event["tool_results"][0]["approval"] == "approved"
+        assert final_event["answer"]["tool_citations"][0]["marker"] == "T1"
+        assert db.card("CARD-10009")["status"] == "blocked"  # type: ignore[index]
+        thread = (await client.get("/v1/threads/c-1/messages", headers=ADMIN)).json()
+        assert thread["pending_action"] is None
+        assert thread["messages"][-1]["sources"][0]["marker"] == "T1"

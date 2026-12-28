@@ -42,6 +42,8 @@ REDIS_PASSWORD={v["REDIS_PASSWORD"]}
 HELIX_UI_CLIENT_SECRET={v["HELIX_UI_CLIENT_SECRET"]}
 # Password of every demo user (mei.lin, ruwan.silva, aisha.khan, noah.perera)
 HELIX_DEMO_PASSWORD={v["HELIX_DEMO_PASSWORD"]}
+# Signs the actor tokens the API sends to the MCP server (`uv run bank-mcp`)
+TOOLS__MCP__ACTOR_SECRET={v["TOOLS__MCP__ACTOR_SECRET"]}
 
 # --- The application (the repo's .env overrides anything here) ---
 # 127.0.0.1, not localhost: the containers listen on IPv4 only, and on Windows "localhost" tries
@@ -104,6 +106,7 @@ def main(argv: list[str] | None = None) -> None:
         "REDIS_PASSWORD",
         "HELIX_UI_CLIENT_SECRET",
         "HELIX_DEMO_PASSWORD",
+        "TOOLS__MCP__ACTOR_SECRET",
     )
     values = {name: _secret() for name in names}
     if INFRA_ENV.exists():  # keep existing secrets: the volumes and Keycloak already use them

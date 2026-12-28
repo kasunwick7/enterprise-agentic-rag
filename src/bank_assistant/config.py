@@ -190,6 +190,7 @@ class GraphSettings(BaseModel):
     turn_timeout_s: float = Field(default=240.0, gt=0)  # whole turn, all nodes
     supervisor_timeout_s: float = Field(default=60.0, gt=0)
     retrieval_timeout_s: float = Field(default=60.0, gt=0)
+    tools_timeout_s: float = Field(default=120.0, gt=0)  # one tool-agent step, all its calls
     response_timeout_s: float = Field(default=180.0, gt=0)
 
 
@@ -330,6 +331,44 @@ class RateLimitSettings(BaseModel):
         return self
 
 
+class McpSettings(BaseModel):
+    """The enterprise MCP server (``uv run bank-mcp``) and how the assistant reaches it."""
+
+    url: str = "http://127.0.0.1:8100/mcp"
+    # Signs actor tokens (auth/actor.py); shared by the API and the MCP server only.
+    actor_secret: SecretStr | None = None
+    timeout_s: float = Field(default=15.0, gt=0)
+    catalog_ttl_s: float = Field(default=300.0, gt=0)  # re-list the server's tools this often
+    # --- server side ---
+    host: str = "127.0.0.1"
+    port: int = Field(default=8100, gt=0, lt=65536)
+    db_path: Path = Path("data/state/enterprise.sqlite")
+
+
+class SandboxSettings(BaseModel):
+    """Where LLM-written analysis code runs (tools/sandbox.py)."""
+
+    # docker: a throwaway container with no network (production). local: a subprocess with
+    # only static checks, for development without Docker; refused in prod. disabled: no tool.
+    mode: Literal["docker", "local", "disabled"] = "docker"
+    image: str = "helix-sandbox:1"
+    docker_binary: str = "docker"
+    timeout_s: float = Field(default=20.0, gt=0, le=120)
+    memory: str = "256m"
+    cpus: float = Field(default=0.5, gt=0, le=4)
+    max_output_chars: int = Field(default=6000, gt=100)
+
+
+class ToolSettings(BaseModel):
+    enabled: bool = True
+    max_calls_per_turn: int = Field(default=6, gt=0, le=20)  # tool calls one turn may make
+    max_rounds: int = Field(default=4, gt=0, le=10)  # LLM <-> tools round trips per step
+    max_result_chars: int = Field(default=6000, gt=200)  # what the LLM sees of one result
+    approval_ttl_s: float = Field(default=900.0, gt=0)  # a pending action expires after this
+    mcp: McpSettings = McpSettings()
+    sandbox: SandboxSettings = SandboxSettings()
+
+
 class ApiSettings(BaseModel):
     host: str = "127.0.0.1"
     port: int = Field(default=8000, gt=0, lt=65536)
@@ -381,6 +420,7 @@ class Settings(BaseSettings):
     graph: GraphSettings = GraphSettings()
     memory: MemorySettings = MemorySettings()
     auth: AuthSettings = AuthSettings()
+    tools: ToolSettings = ToolSettings()
     redis: RedisSettings = RedisSettings()
     rate_limit: RateLimitSettings = RateLimitSettings()
     api: ApiSettings = ApiSettings()
@@ -409,6 +449,12 @@ class Settings(BaseSettings):
     def _no_static_users_in_prod(self) -> Self:
         if self.environment is Environment.PROD and self.auth.provider == "static":
             raise ValueError("the static auth provider (hard-coded users) is for dev/test only")
+        return self
+
+    @model_validator(mode="after")
+    def _no_unsandboxed_code_in_prod(self) -> Self:
+        if self.environment is Environment.PROD and self.tools.sandbox.mode == "local":
+            raise ValueError("TOOLS__SANDBOX__MODE=local runs code without isolation: dev only")
         return self
 
     @model_validator(mode="after")

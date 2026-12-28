@@ -75,7 +75,7 @@ def test_citations_resolve_markers_including_lists() -> None:
     evidence = [ev("A"), ev("B"), ev("C")]
     info = extract_citations("x [2]. y [1, 3]. again [2]. bad [9] and [0].", evidence)
     assert [c.marker for c in info.citations] == [2, 1, 3]
-    assert info.unknown_markers == [9, 0]
+    assert info.unknown_markers == ["9", "0"]
 
 
 def test_documents_are_escaped_so_they_cannot_break_out_of_the_data_block() -> None:

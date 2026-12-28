@@ -5,13 +5,18 @@
     GET    /v1/me                           who am I, what may I do
     POST   /v1/chat/stream                  one turn, streamed as Server-Sent Events
     POST   /v1/chat                         one turn, single JSON response
-    GET    /v1/threads/{thread_id}/messages conversation history
+    POST   /v1/threads/{thread_id}/approval approve or reject the pending action (SSE)
+    GET    /v1/threads/{thread_id}/messages conversation history and any pending action
     DELETE /v1/threads/{thread_id}          forget a conversation
 
-SSE stream: ``event: activity | token | final | error``, ``data:`` the event as JSON, ``id:`` a
-sequence number. ``final`` is authoritative; tokens are a draft (ADR 009). The server sends
-keep-alive comments every 15 s so proxies do not close an idle stream. If the client
-disconnects, the turn is cancelled.
+SSE stream: ``event: activity | token | approval | final | error``, ``data:`` the event as
+JSON, ``id:`` a sequence number. ``final`` is authoritative; tokens are a draft (ADR 009).
+The server sends keep-alive comments every 15 s so proxies do not close an idle stream. If
+the client disconnects, the turn is cancelled.
+
+Human in the loop: a turn that wants to change data ends with ``approval`` instead of
+``final``. The conversation is then paused: new messages get 409 until the user answers via
+``/approval``, whose stream continues the same turn and ends with ``final``.
 
 Every /v1 call spends from the caller's token bucket (a chat turn costs 1, reads 0.1) and
 reports what is left in ``X-RateLimit-Limit`` / ``X-RateLimit-Remaining``; over the limit the
@@ -30,6 +35,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from bank_assistant import __version__
 from bank_assistant.api.deps import (
+    ApprovalRequestDep,
     ChatRequestDep,
     PrincipalDep,
     RateLimit,
@@ -45,7 +51,7 @@ from bank_assistant.api.schemas import (
     ThreadMessages,
 )
 from bank_assistant.errors import AppError, ConflictError
-from bank_assistant.graph.service import ErrorEvent, FinalEvent
+from bank_assistant.graph.service import ApprovalEvent, ChatEvent, ErrorEvent, FinalEvent
 
 ThreadIdPath = Annotated[str, Path(pattern=THREAD_ID_PATTERN)]
 
@@ -99,11 +105,35 @@ async def me(principal: PrincipalDep) -> MeResponse:
 async def chat_stream(
     body: ChatRequestDep, principal: PrincipalDep, service: ServiceDep, request_id: RequestIdDep
 ) -> AsyncIterator[ServerSentEvent]:
+    events = service.stream_turn(principal, body.thread_id, body.message, request_id=request_id)
+    async for sse in _sse(events, request_id):
+        yield sse
+
+
+@v1.post(
+    "/threads/{thread_id}/approval",
+    response_class=EventSourceResponse,
+    tags=["chat"],
+    dependencies=_chat_limit,
+)
+async def approval_stream(
+    thread_id: ThreadIdPath,
+    body: ApprovalRequestDep,
+    principal: PrincipalDep,
+    service: ServiceDep,
+    request_id: RequestIdDep,
+) -> AsyncIterator[ServerSentEvent]:
+    events = service.resume_turn(
+        principal, thread_id, approved=body.approved, comment=body.comment, request_id=request_id
+    )
+    async for sse in _sse(events, request_id):
+        yield sse
+
+
+async def _sse(events: AsyncIterator[ChatEvent], request_id: str) -> AsyncIterator[ServerSentEvent]:
     seq = 0
     try:
-        async for event in service.stream_turn(
-            principal, body.thread_id, body.message, request_id=request_id
-        ):
+        async for event in events:
             seq += 1
             yield ServerSentEvent(event=event.type, id=str(seq), data=event)
     except AppError as exc:  # e.g. a second turn won the race after the pre-check
@@ -132,6 +162,8 @@ async def chat(
     ):
         if isinstance(event, FinalEvent):
             return event
+        if isinstance(event, ApprovalEvent):  # the JSON endpoint has no way to pause
+            return JSONResponse(event.model_dump(mode="json"), status_code=202)
         if isinstance(event, ErrorEvent):
             status = 504 if event.code == "turn_timeout" else 503 if event.retryable else 500
             problem = {
@@ -157,7 +189,9 @@ async def thread_messages(
 ) -> ThreadMessages:
     messages = await service.history(principal, thread_id)
     return ThreadMessages(
-        thread_id=thread_id, messages=[MessageOut.model_validate(m) for m in messages]
+        thread_id=thread_id,
+        messages=[MessageOut.model_validate(m) for m in messages],
+        pending_action=await service.pending_action(principal, thread_id),
     )
 
 

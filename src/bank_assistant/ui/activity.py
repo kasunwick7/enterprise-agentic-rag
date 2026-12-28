@@ -14,11 +14,13 @@ NODE_LABELS = {
     "begin_turn": "Memory load",
     "supervisor": "Supervisor",
     "retrieval_agent": "Retrieval agent",
+    "tool_agent": "Tool agent",
+    "approval": "Human approval",
     "response_agent": "Response agent",
     "summarize_memory": "Memory summary",
 }
 
-RunState = Literal["idle", "running", "completed", "failed"]
+RunState = Literal["idle", "running", "paused", "completed", "failed"]
 _FIELD_LABELS = {"document_type": "type", "root_cause_category": "root cause", "doc_id": "document"}
 
 
@@ -70,6 +72,17 @@ class SearchRow:
 
 
 @dataclass
+class ToolRow:
+    id: str
+    tool: str
+    message: str
+    status: str = "started"  # started | completed | failed | awaiting approval
+    args: str = ""
+    error: str | None = None
+    duration_ms: float | None = None
+
+
+@dataclass
 class ActivityPanel:
     state: RunState = "idle"
     active_node: str | None = None
@@ -77,7 +90,9 @@ class ActivityPanel:
     intent: str | None = None
     plan: list[str] = field(default_factory=list)  # routing messages
     searches: list[SearchRow] = field(default_factory=list)
-    tools: list[str] = field(default_factory=list)
+    tools: list[str] = field(default_factory=list)  # tool-agent notes ("Working on: ...")
+    tool_calls: list[ToolRow] = field(default_factory=list)
+    approval: dict[str, Any] | None = None  # the action waiting for the user
     memory: list[str] = field(default_factory=list)
     validation: list[tuple[str, str]] = field(default_factory=list)  # (status, message)
     response: str = "waiting"
@@ -89,8 +104,16 @@ class ActivityPanel:
         if kind == "token":
             self.tokens += 1
             self.response = "streaming draft"
+        elif kind == "approval":
+            self.state = "paused"
+            self.active_node = None
+            self.approval = event.get("action")
+            self.response = "waiting for your approval"
+            row = self._tool_row(event.get("action") or {})
+            row.status = "awaiting approval"
         elif kind == "final":
             self.state = "completed"
+            self.approval = None
             self.active_node = None
             self.response = "final answer delivered"
             self.intent = event.get("intent") or self.intent
@@ -114,7 +137,7 @@ class ActivityPanel:
         elif kind == "retrieval":
             self._retrieval(message, status, data)
         elif kind == "tool":
-            self.tools.append(message)
+            self._tool(message, str(status), data)
         elif kind == "memory":
             self.memory.append(message)
         elif kind == "validation":
@@ -138,6 +161,29 @@ class ActivityPanel:
         if self.active_node == node:
             self.active_node = None
 
+    def _tool(self, message: str, status: str, data: dict[str, Any]) -> None:
+        if "id" not in data or data.get("approval") == "requested":
+            if data.get("approval") != "requested":
+                self.tools.append(message)
+            return
+        row = self._tool_row(data)
+        if "args" in data:  # call started
+            row.args = str(data["args"])
+            row.message = message
+            return
+        row.status = status
+        row.error = data.get("error")
+        row.duration_ms = data.get("duration_ms")
+        row.message = message
+
+    def _tool_row(self, data: dict[str, Any]) -> ToolRow:
+        rid, tool = str(data.get("id", "")), str(data.get("tool", ""))
+        row = next((r for r in self.tool_calls if r.id == rid and r.tool == tool), None)
+        if row is None:
+            row = ToolRow(id=rid, tool=tool, message=str(data.get("summary") or tool))
+            self.tool_calls.append(row)
+        return row
+
     def _retrieval(self, message: str, status: Any, data: dict[str, Any]) -> None:
         if "queries" in data:  # search step started
             self.searches.extend(SearchRow(query=q) for q in data["queries"])
@@ -160,8 +206,10 @@ class ActivityPanel:
 
     @classmethod
     def from_snapshot(cls, data: dict[str, Any]) -> ActivityPanel:
-        panel = cls(**{k: v for k, v in data.items() if k not in ("timeline", "searches")})
+        nested = ("timeline", "searches", "tool_calls")
+        panel = cls(**{k: v for k, v in data.items() if k not in nested})
         panel.timeline = [NodeRun(**r) for r in data.get("timeline", [])]
         panel.searches = [SearchRow(**r) for r in data.get("searches", [])]
+        panel.tool_calls = [ToolRow(**r) for r in data.get("tool_calls", [])]
         panel.validation = [(str(s), str(m)) for s, m in data.get("validation", [])]
         return panel

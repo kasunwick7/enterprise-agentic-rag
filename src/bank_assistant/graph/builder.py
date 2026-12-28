@@ -1,8 +1,9 @@
 """Assemble the agent graph.
 
     START → begin_turn → supervisor ⇄ retrieval_agent
-                             │
-                             ▼
+                             │   ⇅
+                             │  tool_agent ──(write requested)──▶ approval ──▶ supervisor
+                             ▼                                (pauses for a person)
                        response_agent → [summarize_memory] → END
 
 Failure isolation ("butterfly effect"): every node has an error handler. When a node still
@@ -12,6 +13,8 @@ whether the user gets one:
 
     supervisor crashes        → answer with whatever is in state
     retrieval_agent crashes   → back to the supervisor, which answers without evidence
+    tool_agent crashes        → back to the supervisor; the answer says data is missing
+    approval crashes          → back to the supervisor; the action is recorded as failed
     response_agent crashes    → deterministic fallback answer listing the sources found
     summarize_memory crashes  → turn ends normally; summarisation retries next turn
 """
@@ -35,9 +38,11 @@ from bank_assistant.graph.response_agent import ResponseAgent, fallback_answer
 from bank_assistant.graph.retrieval_agent import RetrievalAgent, Retriever
 from bank_assistant.graph.state import AgentState, agent_error
 from bank_assistant.graph.supervisor import Supervisor
+from bank_assistant.graph.tool_agent import APPROVAL_NODE, ApprovalNode, ToolAgent
 from bank_assistant.llm import LLMFactory
 from bank_assistant.logging_setup import get_logger
 from bank_assistant.resilience import is_transient
+from bank_assistant.tools.executor import ToolExecutor
 
 log = get_logger(__name__)
 
@@ -49,6 +54,7 @@ class GraphDeps:
     settings: Settings
     llm: LLMFactory
     retriever: Retriever
+    tools: ToolExecutor | None = None
 
 
 def _retry_transient(exc: Exception) -> bool:
@@ -70,7 +76,7 @@ def _failed(node: str, error: NodeError) -> dict[str, Any]:
 def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentState, AgentState]:
     s = deps.settings
     g = s.graph
-    supervisor = Supervisor(deps.llm.for_slot(ModelSlot.ROUTER), g, s.bank_name)
+    supervisor = Supervisor(deps.llm.for_slot(ModelSlot.ROUTER), g, s.bank_name, deps.tools)
     retrieval = RetrievalAgent(deps.retriever, s.retrieval.top_k)
     response = ResponseAgent(deps.llm.for_slot(ModelSlot.SYNTHESIZER), g, s.bank_name)
     summarizer = Summarizer(deps.llm.for_slot(ModelSlot.WORKER), s.memory)
@@ -87,6 +93,14 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
     def retrieval_failed(state: AgentState, error: NodeError) -> Command[Literal["supervisor"]]:
         return Command(goto="supervisor", update=_failed("retrieval_agent", error))
 
+    def tools_failed(state: AgentState, error: NodeError) -> Command[Literal["supervisor"]]:
+        return Command(goto="supervisor", update=_failed("tool_agent", error))
+
+    def approval_failed(state: AgentState, error: NodeError) -> Command[Literal["supervisor"]]:
+        return Command(
+            goto="supervisor", update={**_failed(APPROVAL_NODE, error), "pending_action": None}
+        )
+
     def response_failed(state: AgentState, error: NodeError) -> Command[str]:
         update = _failed("response_agent", error)
         fallback = fallback_answer(state, update["errors"][0].code)
@@ -100,7 +114,8 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
     builder.add_node(
         "supervisor",
         supervisor,
-        destinations=("retrieval_agent", "response_agent"),
+        destinations=("retrieval_agent", "response_agent")
+        + (("tool_agent",) if deps.tools is not None else ()),
         retry_policy=_RETRY,
         timeout=g.supervisor_timeout_s,
         error_handler=supervisor_failed,
@@ -112,6 +127,20 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
         timeout=g.retrieval_timeout_s,
         error_handler=retrieval_failed,
     )
+    if deps.tools is not None:
+        # No node retry for tools: a retry would repeat calls (and their activity events).
+        # Read-only MCP calls are cheap to repeat, but the step as a whole is not idempotent.
+        builder.add_node(
+            "tool_agent",
+            ToolAgent(deps.llm.for_slot(ModelSlot.WORKER), deps.tools, s.tools, s.bank_name),
+            destinations=("supervisor", APPROVAL_NODE),
+            timeout=g.tools_timeout_s,
+            error_handler=tools_failed,
+        )
+        # No timeout: the node waits for a person (the pause itself takes no time in the run;
+        # the timeout would only cover the approved call, which the MCP client bounds).
+        builder.add_node(APPROVAL_NODE, ApprovalNode(deps.tools), error_handler=approval_failed)
+        builder.add_edge(APPROVAL_NODE, "supervisor")
     # No node-level retry for the response: tokens may already have streamed to the user, and
     # a retry would stream a second answer after the first. Model fallbacks handle provider
     # failures inside the call instead.
