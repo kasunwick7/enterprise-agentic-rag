@@ -34,8 +34,8 @@ async def test_analyst_question_uses_live_data_and_documents() -> None:
     assert any(r.tool == "get_transaction_stats" and r.ok for r in final.tool_results)
     assert final.answer.tool_citations
     assert final.answer.unknown_markers == []
-    # The data puts the spike on the INC-2026-0004 date; the model may write it either way.
-    assert "2026-01-29" in final.message or "29 January" in final.message
+    # The data puts the spike on the day of INC-2026-0004; the model may write it either way.
+    assert "2026-01-26" in final.message or "26 January" in final.message
 
 
 async def test_admin_write_waits_for_approval() -> None:

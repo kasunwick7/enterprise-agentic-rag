@@ -14,6 +14,7 @@ NODE_LABELS = {
     "begin_turn": "Memory load",
     "supervisor": "Supervisor",
     "retrieval_agent": "Retrieval agent",
+    "research_agent": "Research agent",
     "tool_agent": "Tool agent",
     "approval": "Human approval",
     "response_agent": "Response agent",
@@ -54,10 +55,16 @@ class NodeRun:
     status: str  # started | completed | failed
     duration_ms: float | None = None
     recovery: bool = False
+    title: str | None = None  # the server's label ("Research · analyse batch (depth 1)")
+    task_id: str | None = None  # parallel runs of one node are told apart by task
 
     @property
     def label(self) -> str:
-        return NODE_LABELS.get(self.node, self.node)
+        return self.title or NODE_LABELS.get(self.node, self.node)
+
+    @property
+    def nested(self) -> bool:
+        return "/" in self.node  # a step inside a subgraph (research)
 
 
 @dataclass
@@ -92,6 +99,9 @@ class ActivityPanel:
     searches: list[SearchRow] = field(default_factory=list)
     tools: list[str] = field(default_factory=list)  # tool-agent notes ("Working on: ...")
     tool_calls: list[ToolRow] = field(default_factory=list)
+    research: list[tuple[str, str]] = field(default_factory=list)  # (status, message)
+    research_code: str | None = None  # the exploration program, shown as code
+    research_notes: list[str] = field(default_factory=list)  # facts the program computed
     approval: dict[str, Any] | None = None  # the action waiting for the user
     memory: list[str] = field(default_factory=list)
     validation: list[tuple[str, str]] = field(default_factory=list)  # (status, message)
@@ -138,6 +148,12 @@ class ActivityPanel:
             self._retrieval(message, status, data)
         elif kind == "tool":
             self._tool(message, str(status), data)
+        elif kind == "research":
+            self.research.append((str(status), message))
+            if data.get("code"):
+                self.research_code = str(data["code"])
+            if data.get("notes"):
+                self.research_notes = [str(n) for n in data["notes"]]
         elif kind == "memory":
             self.memory.append(message)
         elif kind == "validation":
@@ -148,18 +164,21 @@ class ActivityPanel:
             self.errors.append(message)
 
     def _node(self, node: str, status: str, data: dict[str, Any]) -> None:
+        task_id = data.get("task_id")
         if status == "started":
             self.active_node = node
-            self.timeline.append(NodeRun(node, "started"))
+            self.timeline.append(NodeRun(node, "started", title=data.get("label"), task_id=task_id))
             return
         for run in reversed(self.timeline):
-            if run.node == node and run.status == "started":
+            same = run.task_id == task_id if task_id and run.task_id else run.node == node
+            if same and run.status == "started":
                 run.status = status
                 run.duration_ms = data.get("duration_ms")
                 run.recovery = bool(data.get("recovery"))
                 break
         if self.active_node == node:
-            self.active_node = None
+            # Back to the enclosing node while a subgraph step finishes.
+            self.active_node = node.split("/", 1)[0] if "/" in node else None
 
     def _tool(self, message: str, status: str, data: dict[str, Any]) -> None:
         if "id" not in data or data.get("approval") == "requested":
@@ -212,4 +231,5 @@ class ActivityPanel:
         panel.searches = [SearchRow(**r) for r in data.get("searches", [])]
         panel.tool_calls = [ToolRow(**r) for r in data.get("tool_calls", [])]
         panel.validation = [(str(s), str(m)) for s, m in data.get("validation", [])]
+        panel.research = [(str(s), str(m)) for s, m in data.get("research", [])]
         return panel

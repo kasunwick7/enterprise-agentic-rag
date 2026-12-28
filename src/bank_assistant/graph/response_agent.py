@@ -25,6 +25,7 @@ from bank_assistant.graph.prompts import (
     RESPONSE_USER,
     answer_message,
     render_documents,
+    render_research,
     render_tool_results,
     with_sources,
 )
@@ -90,12 +91,45 @@ def degradation_notes(state: AgentState) -> list[str]:
         notes.append("Search ran in a reduced mode, so results may be less precise.")
     if any(e.node == "supervisor" for e in errors):
         notes.append("Request planning was unavailable; a direct search was used.")
+    report = state.get("research")
+    if any(e.node == "research_agent" for e in errors):
+        notes.append("The research step failed, so this answer may not cover every document.")
+    elif report is not None and report.degraded:
+        notes.append("Research ran with limits: " + "; ".join(report.degraded) + ".")
     results = state.get("tool_results", [])
     if any(e.node == "tool_agent" for e in errors) or any(
         not r.ok and r.approval != "rejected" for r in results
     ):
         notes.append("Some tool calls failed, so the operational data may be incomplete.")
     return notes
+
+
+def answer_evidence(state: AgentState, settings: GraphSettings) -> list[Evidence]:
+    """What the answer may cite, numbered [1], [2], ... in this order.
+
+    Research-selected sections come first and are all kept (up to their own cap): the
+    research findings cite them. Ranked search results fill the usual number of slots after."""
+    evidence = state.get("evidence", [])
+    report = state.get("research")
+    if report is None or not report.sections:
+        return evidence[: settings.max_evidence]
+    wanted = {(s.doc_id, s.heading) for s in report.sections[: settings.max_research_evidence]}
+    first = [e for e in evidence if (e.doc_id, e.section) in wanted]
+    rest = [e for e in evidence if (e.doc_id, e.section) not in wanted]
+    return first + rest[: max(0, settings.max_evidence - len(first))]
+
+
+def research_numbers(state: AgentState, evidence: Sequence[Evidence]) -> dict[str, int]:
+    """Research section id ("S4") -> the evidence number the answer cites it by."""
+    report = state.get("research")
+    if report is None:
+        return {}
+    position = {(e.doc_id, e.section): n for n, e in enumerate(evidence, start=1)}
+    return {
+        s.id: position[(s.doc_id, s.heading)]
+        for s in report.sections
+        if (s.doc_id, s.heading) in position
+    }
 
 
 class ResponseAgent:
@@ -105,7 +139,7 @@ class ResponseAgent:
         self.bank_name = bank_name
 
     async def __call__(self, state: AgentState, runtime: Runtime[AgentContext]) -> AgentState:
-        evidence = state.get("evidence", [])[: self.settings.max_evidence]
+        evidence = answer_evidence(state, self.settings)
         results = state.get("tool_results", [])
         notes = degradation_notes(state)
         sources = f"{len(evidence)} passages" + (
@@ -185,6 +219,9 @@ class ResponseAgent:
                 RESPONSE_USER.format(
                     documents=render_documents(evidence),
                     tool_results=render_tool_results(results),
+                    research=render_research(
+                        state.get("research"), research_numbers(state, evidence)
+                    ),
                     notes=note_text + "\n" if note_text else "",
                     question=latest_question(messages),
                 )

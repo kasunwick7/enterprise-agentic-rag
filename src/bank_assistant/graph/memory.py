@@ -59,6 +59,7 @@ def begin_turn(state: AgentState) -> dict[str, Any]:
         "evidence": Overwrite([]),
         "retrievals": Overwrite([]),
         "tool_results": Overwrite([]),
+        "research": None,
         "pending_action": None,
         "errors": Overwrite([]),
         "answer": None,

@@ -40,8 +40,12 @@ from bank_assistant.tools.models import ToolSpec
 
 log = get_logger(__name__)
 NODE = "supervisor"
-Next = Literal["retrieval_agent", "tool_agent", "response_agent"]
-AGENT_NODES: dict[str, Next] = {"retrieval": "retrieval_agent", "tools": "tool_agent"}
+Next = Literal["retrieval_agent", "research_agent", "tool_agent", "response_agent"]
+AGENT_NODES: dict[str, Next] = {
+    "retrieval": "retrieval_agent",
+    "research": "research_agent",
+    "tools": "tool_agent",
+}
 Intent = Literal["knowledge", "follow_up", "greeting", "out_of_scope"]
 
 
@@ -69,6 +73,9 @@ class SupervisorDecision(BaseModel):
     intent: Intent
     rationale: str = Field(description="one short sentence explaining the plan")
     searches: list[PlannedSearch] = Field(default_factory=list)
+    research_task: str | None = Field(
+        default=None, description="a broad question spanning many documents, or null"
+    )
     tool_task: str | None = Field(
         default=None, description="instruction for the enterprise tools, or null"
     )
@@ -161,11 +168,13 @@ class Supervisor:
         settings: GraphSettings,
         bank_name: str,
         tools: ToolExecutor | None = None,
+        research: bool = False,
     ) -> None:
         self._planner = planner.structured(SupervisorDecision)
         self.settings = settings
         self.bank_name = bank_name
         self.tools = tools
+        self.research = research
 
     async def __call__(self, state: AgentState, runtime: Runtime[AgentContext]) -> Command[Next]:
         ctx = runtime.context
@@ -176,7 +185,7 @@ class Supervisor:
             emit(ActivityKind.ROUTING, NODE, "Planning how to answer", "started")
             catalog = await self.tools.catalog(ctx.principal) if self.tools else []
             decision, errors = await self._decide(state, ctx, feedback=None, tools=catalog)
-            plan = self._to_plan(decision, ctx, tools_allowed=bool(catalog))
+            plan = self._to_plan(decision, ctx, tools_allowed=bool(catalog), first=True)
             update = {"intent": decision.intent, "errors": errors}
             self._announce(decision, plan)
             if decision.intent == "follow_up" and (previous := state.get("previous_evidence")):
@@ -192,7 +201,7 @@ class Supervisor:
             decision, errors = await self._decide(state, ctx, feedback=self._feedback(state))
             # A re-plan is about weak *search* results: tool steps already ran and are not
             # repeated (an action could otherwise be requested twice).
-            plan = self._to_plan(decision, ctx, tools_allowed=False)
+            plan = self._to_plan(decision, ctx, tools_allowed=False, first=False)
             update = {"replans": state.get("replans", 0) + 1, "errors": errors}
             self._announce(decision, plan)
 
@@ -202,7 +211,7 @@ class Supervisor:
             plan = []
         if plan:
             step, *rest = plan
-            label = "tool" if step.agent == "tools" else step.agent
+            label = {"tools": "tool"}.get(step.agent, step.agent)
             emit(ActivityKind.ROUTING, NODE, f"Routing to the {label} agent", "completed")
             return Command(
                 goto=AGENT_NODES[step.agent],
@@ -234,6 +243,7 @@ class Supervisor:
                     department=p.department.value if p.department else None,
                     max_searches=self.settings.max_searches_per_step,
                     tools=tools or [],
+                    research=self.research and ctx.principal.can(Permission.KNOWLEDGE_SEARCH),
                 )
             ),
             HumanMessage(
@@ -258,9 +268,23 @@ class Supervisor:
             return fallback, [error]
 
     def _to_plan(
-        self, decision: SupervisorDecision, ctx: AgentContext, *, tools_allowed: bool
+        self, decision: SupervisorDecision, ctx: AgentContext, *, tools_allowed: bool, first: bool
     ) -> list[PlanStep]:
-        plan = self._search_plan(decision, ctx)
+        plan: list[PlanStep] = []
+        question = (decision.research_task or "").strip()
+        researching = (
+            first
+            and bool(question)
+            and self.research
+            and decision.intent in ("knowledge", "follow_up")
+            and ctx.principal.can(Permission.KNOWLEDGE_SEARCH)
+        )
+        if researching:
+            # Research does its own exploring and searching: planned searches would only
+            # repeat part of it, so they are dropped.
+            plan.append(PlanStep(agent="research", task=question[:1000]))
+        else:
+            plan.extend(self._search_plan(decision, ctx))
         task = (decision.tool_task or "").strip()
         if task and decision.intent in ("knowledge", "follow_up"):
             if tools_allowed:
@@ -301,6 +325,7 @@ class Supervisor:
                 for step in plan
                 for t in step.searches
             ],
+            research_task=next((s.task for s in plan if s.agent == "research"), None),
             tool_task=next((s.task for s in plan if s.agent == "tools"), None),
         )
 
@@ -311,6 +336,8 @@ class Supervisor:
             return False
         if state.get("intent") not in ("knowledge", "follow_up"):
             return False
+        if state.get("research") is not None:
+            return False  # research explored broadly already; its own limits apply
         logs = state.get("retrievals", [])
         if not logs or all(r.error and r.hits == 0 for r in logs):
             return False  # nothing ran, or search itself is down: re-planning will not help

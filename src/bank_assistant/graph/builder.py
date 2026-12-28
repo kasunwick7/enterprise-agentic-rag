@@ -1,6 +1,7 @@
 """Assemble the agent graph.
 
     START → begin_turn → supervisor ⇄ retrieval_agent
+                             │   ⇅ research_agent (a recursive subgraph, ADR 006)
                              │   ⇅
                              │  tool_agent ──(write requested)──▶ approval ──▶ supervisor
                              ▼                                (pauses for a person)
@@ -13,6 +14,7 @@ whether the user gets one:
 
     supervisor crashes        → answer with whatever is in state
     retrieval_agent crashes   → back to the supervisor, which answers without evidence
+    research_agent crashes    → a direct search for the same question; the answer says so
     tool_agent crashes        → back to the supervisor; the answer says data is missing
     approval crashes          → back to the supervisor; the action is recorded as failed
     response_agent crashes    → deterministic fallback answer listing the sources found
@@ -36,11 +38,13 @@ from bank_assistant.graph.events import ActivityKind, emit
 from bank_assistant.graph.memory import Summarizer, begin_turn
 from bank_assistant.graph.response_agent import ResponseAgent, fallback_answer
 from bank_assistant.graph.retrieval_agent import RetrievalAgent, Retriever
-from bank_assistant.graph.state import AgentState, agent_error
+from bank_assistant.graph.state import AgentState, PlanStep, SearchTask, agent_error
 from bank_assistant.graph.supervisor import Supervisor
 from bank_assistant.graph.tool_agent import APPROVAL_NODE, ApprovalNode, ToolAgent
+from bank_assistant.knowledge.document_store import DocumentStore
 from bank_assistant.llm import LLMFactory
 from bank_assistant.logging_setup import get_logger
+from bank_assistant.research.agent import ResearchAgent
 from bank_assistant.resilience import is_transient
 from bank_assistant.tools.executor import ToolExecutor
 
@@ -55,6 +59,7 @@ class GraphDeps:
     llm: LLMFactory
     retriever: Retriever
     tools: ToolExecutor | None = None
+    documents: DocumentStore | None = None  # parsed corpus, for the research agent
 
 
 def _retry_transient(exc: Exception) -> bool:
@@ -76,7 +81,10 @@ def _failed(node: str, error: NodeError) -> dict[str, Any]:
 def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentState, AgentState]:
     s = deps.settings
     g = s.graph
-    supervisor = Supervisor(deps.llm.for_slot(ModelSlot.ROUTER), g, s.bank_name, deps.tools)
+    researching = s.research.enabled and deps.documents is not None
+    supervisor = Supervisor(
+        deps.llm.for_slot(ModelSlot.ROUTER), g, s.bank_name, deps.tools, research=researching
+    )
     retrieval = RetrievalAgent(deps.retriever, s.retrieval.top_k)
     response = ResponseAgent(deps.llm.for_slot(ModelSlot.SYNTHESIZER), g, s.bank_name)
     summarizer = Summarizer(deps.llm.for_slot(ModelSlot.WORKER), s.memory)
@@ -92,6 +100,16 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
 
     def retrieval_failed(state: AgentState, error: NodeError) -> Command[Literal["supervisor"]]:
         return Command(goto="supervisor", update=_failed("retrieval_agent", error))
+
+    def research_failed(state: AgentState, error: NodeError) -> Command[Literal["supervisor"]]:
+        # Degrade to an ordinary search for the same question, ahead of the remaining plan.
+        update = _failed("research_agent", error)
+        step = state.get("active_step")
+        if step is not None and step.task:
+            fallback = PlanStep(agent="retrieval", searches=[SearchTask(query=step.task[:500])])
+            update["plan"] = [fallback, *state.get("plan", [])]
+            emit(ActivityKind.ROUTING, "research_agent", "Falling back to a direct search")
+        return Command(goto="supervisor", update=update)
 
     def tools_failed(state: AgentState, error: NodeError) -> Command[Literal["supervisor"]]:
         return Command(goto="supervisor", update=_failed("tool_agent", error))
@@ -115,6 +133,7 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
         "supervisor",
         supervisor,
         destinations=("retrieval_agent", "response_agent")
+        + (("research_agent",) if researching else ())
         + (("tool_agent",) if deps.tools is not None else ()),
         retry_policy=_RETRY,
         timeout=g.supervisor_timeout_s,
@@ -127,6 +146,23 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
         timeout=g.retrieval_timeout_s,
         error_handler=retrieval_failed,
     )
+    if researching:
+        assert deps.documents is not None  # noqa: S101 - checked by ``researching``
+        # No node retry: a research run is many LLM calls; repeating it all on a transient
+        # error would double the cost. Its own nodes degrade instead (research/graph.py).
+        builder.add_node(
+            "research_agent",
+            ResearchAgent(
+                deps.llm.for_slot(ModelSlot.WORKER),
+                deps.documents,
+                deps.retriever,
+                s.research,
+                s.bank_name,
+            ),
+            timeout=s.research.timeout_s,
+            error_handler=research_failed,
+        )
+        builder.add_edge("research_agent", "supervisor")
     if deps.tools is not None:
         # No node retry for tools: a retry would repeat calls (and their activity events).
         # Read-only MCP calls are cheap to repeat, but the step as a whole is not idempotent.

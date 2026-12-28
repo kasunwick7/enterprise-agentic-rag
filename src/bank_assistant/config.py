@@ -191,7 +191,23 @@ class GraphSettings(BaseModel):
     supervisor_timeout_s: float = Field(default=60.0, gt=0)
     retrieval_timeout_s: float = Field(default=60.0, gt=0)
     tools_timeout_s: float = Field(default=120.0, gt=0)  # one tool-agent step, all its calls
+    max_research_evidence: int = Field(default=24, gt=0, le=40)  # sections cited by research
     response_timeout_s: float = Field(default=180.0, gt=0)
+
+
+class ResearchSettings(BaseModel):
+    """The research agent (ADR 006): bounded recursion over the knowledge base."""
+
+    enabled: bool = True
+    max_depth: int = Field(default=2, ge=0, le=3)  # recursion levels below the first
+    batch_chars: int = Field(default=4000, ge=100)  # text one analysis sub-call reads
+    max_batches: int = Field(default=3, ge=1, le=10)  # sub-calls per level before delegating
+    max_sections: int = Field(default=40, ge=1, le=200)  # working-set size of one program
+    max_llm_calls: int = Field(default=16, ge=2, le=60)  # every research LLM call, all levels
+    max_parallel: int = Field(default=3, ge=1, le=10)  # concurrent sub-calls (rate limits)
+    max_search_calls: int = Field(default=4, ge=0, le=10)  # search() calls per program
+    program_timeout_s: float = Field(default=15.0, gt=0)
+    timeout_s: float = Field(default=180.0, gt=0)  # the whole research step
 
 
 class MemorySettings(BaseModel):
@@ -421,6 +437,7 @@ class Settings(BaseSettings):
     memory: MemorySettings = MemorySettings()
     auth: AuthSettings = AuthSettings()
     tools: ToolSettings = ToolSettings()
+    research: ResearchSettings = ResearchSettings()
     redis: RedisSettings = RedisSettings()
     rate_limit: RateLimitSettings = RateLimitSettings()
     api: ApiSettings = ApiSettings()

@@ -9,6 +9,7 @@ from bank_assistant.config import Settings
 from bank_assistant.graph.builder import GraphDeps, compile_graph
 from bank_assistant.graph.memory import open_checkpointer
 from bank_assistant.graph.service import ChatService, HealthCheck
+from bank_assistant.knowledge.document_store import JsonDocumentStore
 from bank_assistant.limits.locks import LocalTurnLocks, RedisTurnLocks, TurnLocks
 from bank_assistant.limits.ratelimit import (
     MemoryRateLimiter,
@@ -60,6 +61,7 @@ async def open_assistant(settings: Settings) -> AsyncIterator[ChatService]:
             llm=llm,
             retriever=build_retriever(settings, indexes),
             tools=build_tools(settings, checks),
+            documents=JsonDocumentStore(settings.ingestion.documents_dir),
         )
         if indexes.dense is not None:
             checks["vector_store"] = indexes.dense.namespace_counts

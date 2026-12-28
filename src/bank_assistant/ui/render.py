@@ -33,6 +33,12 @@ _TOOL_ICON = {
     "failed": ":red[:material/cancel:]",
     "awaiting approval": ":orange[:material/pending_actions:]",
 }
+_RESEARCH_ICON = {
+    "started": ":material/travel_explore:",
+    "completed": ":green[:material/check_circle:]",
+    "failed": ":orange[:material/report:]",
+    "info": ":material/account_tree:",
+}
 _LEVEL_COLOR = {
     "public": "green",
     "internal": "blue",
@@ -57,7 +63,8 @@ def _run_line(run: NodeRun) -> str:
     icon = _RUN_ICON.get(run.status, "")
     extra = " · recovered" if run.recovery else ""
     duration = f" — {_ms(run.duration_ms)}" if run.duration_ms is not None else ""
-    return f"{icon} {run.label}{duration}{extra}"
+    indent = "&emsp;↳ " if run.nested else ""
+    return f"{indent}{icon} {safe(run.label)}{duration}{extra}"
 
 
 def activity_panel(panel: ActivityPanel | None) -> None:
@@ -123,6 +130,17 @@ def activity_panel(panel: ActivityPanel | None) -> None:
                 st.caption(f":red[{safe(call.error)}]")
             elif call.status == "awaiting approval":
                 st.caption(":orange[waiting for your approval]")
+
+    if panel.research:
+        with st.container(border=True):
+            st.markdown("**Research agent** · recursive exploration")
+            for status, message in panel.research:
+                st.markdown(f"{_RESEARCH_ICON.get(status, '')} {safe(message)}")
+            for note in panel.research_notes:
+                st.caption(f":material/calculate: {safe(note)}")
+            if panel.research_code:
+                with st.expander("Exploration program", icon=":material/code:"):
+                    st.code(panel.research_code, language="python")
 
     with st.container(border=True):
         st.markdown("**Memory**")

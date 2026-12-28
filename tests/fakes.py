@@ -23,6 +23,9 @@ class ScriptedChatModel(BaseChatModel):
     """
 
     replies: list[Any] = Field(default_factory=list)  # str | AIMessage | Exception
+    # Used once ``replies`` is empty: computes a reply from the prompt. For calls that run in
+    # parallel (research batches), whose order is not fixed.
+    respond: Any = None  # Callable[[list[BaseMessage]], str | AIMessage | Exception] | None
     calls: list[list[BaseMessage]] = Field(default_factory=list)
     bound_tools: list[Any] = Field(default_factory=list)
 
@@ -32,9 +35,12 @@ class ScriptedChatModel(BaseChatModel):
 
     def _next_reply(self, messages: list[BaseMessage]) -> str | AIMessage:
         self.calls.append(list(messages))
-        if not self.replies:
+        if self.replies:
+            reply = self.replies.pop(0)
+        elif self.respond is not None:
+            reply = self.respond(list(messages))
+        else:
             raise AssertionError("ScriptedChatModel ran out of replies")
-        reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
         return reply

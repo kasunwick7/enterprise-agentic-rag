@@ -14,9 +14,13 @@ import datetime as dt
 import random
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
+
+from bank_assistant.logging_setup import get_logger
+
+log = get_logger(__name__)
 
 SERVICES: list[dict[str, Any]] = [
     {"name": "payment-gateway", "owner_team": "Payments Platform", "tier": 1},
@@ -29,17 +33,21 @@ SERVICES: list[dict[str, Any]] = [
 CHANNELS = ("mobile", "internet", "branch", "api")
 
 # (date, service, failure multiplier, incident id) taken from the corpus's incident reports.
+# The date is the day the incident happened (its ``incident_date``), not the day the report
+# was filed: live data must agree with the documents ("on 26 January the pool ran out").
 INCIDENTS: list[tuple[str, str, float, str]] = [
-    ("2026-01-29", "payment-gateway", 9.0, "INC-2026-0004"),
-    ("2026-03-12", "instant-payments-hub", 14.0, "INC-2026-0015"),
-    ("2026-04-08", "identity-service", 6.0, "INC-2026-0019"),
-    ("2026-05-04", "card-auth-service", 11.0, "INC-2026-0022"),
-    ("2026-06-29", "payment-gateway", 5.0, "INC-2026-0030"),
-    ("2026-08-14", "instant-payments-hub", 12.0, "INC-2026-0038"),
-    ("2026-10-05", "payment-gateway", 3.0, "INC-2026-0044"),
-    ("2026-10-20", "internet-banking-web", 2.5, "INC-2026-0047"),
-    ("2026-11-02", "payment-gateway", 7.0, "INC-2026-0051"),
+    ("2026-01-26", "payment-gateway", 9.0, "INC-2026-0004"),
+    ("2026-03-09", "instant-payments-hub", 14.0, "INC-2026-0015"),
+    ("2026-04-06", "identity-service", 6.0, "INC-2026-0019"),
+    ("2026-04-30", "card-auth-service", 11.0, "INC-2026-0022"),
+    ("2026-06-25", "payment-gateway", 5.0, "INC-2026-0030"),
+    ("2026-08-12", "instant-payments-hub", 12.0, "INC-2026-0038"),
+    ("2026-09-30", "payment-gateway", 3.0, "INC-2026-0044"),
+    ("2026-10-17", "internet-banking-web", 2.5, "INC-2026-0047"),
+    ("2026-10-29", "payment-gateway", 7.0, "INC-2026-0051"),
 ]
+# Bump when the generated data changes: an older database file is then rebuilt on start.
+SEED_VERSION = 2
 TICKET_STATUSES = ("open", "in_progress", "resolved", "closed")
 CARD_STATUSES = ("active", "blocked")
 
@@ -74,6 +82,7 @@ CREATE TABLE audit_log (
 def seed(conn: sqlite3.Connection, end: dt.date, days: int = 365, seed_value: int = 42) -> None:
     rng = random.Random(seed_value)  # noqa: S311 - fake data, not cryptography
     conn.executescript(_SCHEMA)
+    conn.execute(f"PRAGMA user_version = {SEED_VERSION:d}")
     spikes = {(d, s): (m, inc) for d, s, m, inc in INCIDENTS}
     last_incident = {s: inc for d, s, _, inc in sorted(INCIDENTS) if d <= end.isoformat()}
 
@@ -176,15 +185,27 @@ _TICKET_TITLES = (
 )
 
 
+def _version(path: Path) -> int:
+    with closing(sqlite3.connect(path)) as conn:
+        return int(conn.execute("PRAGMA user_version").fetchone()[0])
+
+
 class EnterpriseStore:
     """Small query API over the SQLite file. One connection per call: SQLite is local and
     fast, and this keeps the store safe to use from several requests at once."""
 
     def __init__(self, path: Path, *, today: dt.date | None = None) -> None:
         self.path = path
+        if path.exists() and _version(path) != SEED_VERSION:
+            # Demo data only: rebuilding loses card blocks and audit rows made against the
+            # old data, which is the point (they referred to data that no longer exists).
+            log.warning("enterprise_data_rebuilt", path=str(path), seed_version=SEED_VERSION)
+            path.unlink()
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            with sqlite3.connect(path) as conn:
+            # closing(): sqlite3's own context manager commits but does not close, which on
+            # Windows keeps the file locked.
+            with closing(sqlite3.connect(path)) as conn, conn:
                 seed(conn, today or dt.date.today())
 
     @contextmanager

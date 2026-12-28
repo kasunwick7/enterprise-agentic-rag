@@ -88,7 +88,8 @@ container isolation (refused in `prod`).
 Each answer
 streams in the chat while the **Agent activity** panel shows the active LangGraph node and each
 node's duration, the supervisor's plan, knowledge-search calls with hits and relevance, memory
-updates, citation checks and response status. Sources are listed under every answer.
+updates, research steps, citation checks and response status. Sources are listed under every
+answer.
 
 API: `POST /v1/chat/stream` (SSE: `activity`, `token`, `approval`, `final`, `error`),
 `POST /v1/threads/{id}/approval` (SSE), `POST /v1/chat`, `GET|DELETE /v1/threads/{id}[/messages]`,
@@ -127,6 +128,30 @@ Tools are allow-listed in `tools/policy.py`, and RBAC is checked by the planner'
 tools, the executor, and the MCP server itself. See
 [ADR 012](docs/adr/012-tools-sandbox-approval.md).
 
+## Research agent
+
+Questions that need many documents at once go to a research agent built on Recursive Language
+Model ideas. The model never reads the corpus whole. Instead it:
+
+1. writes a short Python program against a permission-bound API (`list_documents`, `search`,
+   `count_by`, `collect`, ...) to select sections;
+2. has the selection analysed in parallel batches;
+3. hands any slice that is still too large to the same research graph one level deeper
+   (up to depth 2);
+4. merges the findings into a report whose every claim cites a section.
+
+The activity panel shows the program, the computed counts and each batch, nested by depth.
+
+| Try (as)                                                                                     | What happens                                               |
+|----------------------------------------------------------------------------------------------|------------------------------------------------------------|
+| "What were the recurring root causes across our 2026 incidents, and which services did each hit?" (analyst) | 9 incidents, 2 parallel batches, 7 causes, all cited |
+| "Review every incident from 2025 and 2026: which action items failed to prevent a repeat?" (admin) | links open action items to the later repeat incidents |
+| the first question as a viewer                                                               | the confidential incident is not in the program's scope    |
+
+Generated code runs in a checked, bounded interpreter. Every limit (depth, batches, LLM calls,
+sections) is a setting, and each failure degrades to an ordinary search rather than failing the
+turn. See [ADR 006](docs/adr/006-rlm-research-agent.md).
+
 ## Chat (terminal)
 
 ```bash
@@ -136,6 +161,7 @@ uv run bank-chat --role viewer --quiet   # hide the agent activity feed
 
 ```
 START → begin_turn → supervisor ⇄ retrieval_agent
+                          │   ⇅ research_agent  (recursive subgraph: plan → explore → analyze ×N → reduce)
                           │   ⇅
                           │  tool_agent ──(write requested)──▶ approval ──▶ supervisor
                           ▼                              (pauses for a person)
@@ -167,6 +193,7 @@ src/bank_assistant/
                      actor tokens for the MCP server
   mcp_server/        enterprise MCP server: seeded data store, tools, CLI (bank-mcp)
   tools/             tool policy (allowlist), MCP client, executor (RBAC), Docker sandbox
+  research/          research agent: workspace API, checked interpreter, recursive subgraph
   limits/            token-bucket rate limiter and turn locks (in-process and Redis)
   aio.py             event-loop choice (selector loop on Windows for psycopg)
   devtools/          bank-dev-setup: local secrets for the Docker services

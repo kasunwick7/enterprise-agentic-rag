@@ -24,6 +24,7 @@ class ActivityKind(StrEnum):
     ROUTING = "routing"  # supervisor decisions
     RETRIEVAL = "retrieval"
     TOOL = "tool"
+    RESEARCH = "research"  # the research agent's plan, exploration, batches and report
     MEMORY = "memory"
     VALIDATION = "validation"
     RESPONSE = "response"

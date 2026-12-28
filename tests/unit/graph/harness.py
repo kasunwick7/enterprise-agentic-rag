@@ -15,12 +15,14 @@ from bank_assistant.config import (
     LLMSettings,
     MemorySettings,
     ModelSpec,
+    ResearchSettings,
     Settings,
     StructuredOutputMethod,
 )
 from bank_assistant.graph.builder import GraphDeps, compile_graph
 from bank_assistant.graph.memory import checkpoint_serializer
 from bank_assistant.graph.service import ChatEvent, ChatService, FinalEvent, TokenEvent
+from bank_assistant.knowledge.document_store import DocumentStore
 from bank_assistant.knowledge.models import AccessLevel
 from bank_assistant.llm import LLMFactory
 from bank_assistant.retrieval.filters import SearchFilters
@@ -54,12 +56,17 @@ def ev(
 
 
 def plan(
-    intent: str = "knowledge", *searches: str | dict[str, Any], tool_task: str | None = None
+    intent: str = "knowledge",
+    *searches: str | dict[str, Any],
+    tool_task: str | None = None,
+    research_task: str | None = None,
 ) -> str:
     items = [{"query": s} if isinstance(s, str) else s for s in searches]
     decision: dict[str, Any] = {"intent": intent, "rationale": "test plan", "searches": items}
     if tool_task:
         decision["tool_task"] = tool_task
+    if research_task:
+        decision["research_task"] = research_task
     return json.dumps(decision)
 
 
@@ -143,6 +150,9 @@ def make_harness(
     memory: MemorySettings | None = None,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
     tools: ToolExecutor | None = None,
+    documents: DocumentStore | None = None,
+    research: ResearchSettings | None = None,
+    respond: Any = None,  # the worker's computed replies (see ScriptedChatModel.respond)
 ) -> Harness:
     settings = base.model_copy(
         update={
@@ -152,24 +162,34 @@ def make_harness(
                     structured_output=StructuredOutputMethod.JSON_PROMPT,
                 ),
                 guard=ModelSpec(model="google_genai:guard"),
-                worker=ModelSpec(model="google_genai:worker"),
+                worker=ModelSpec(
+                    model="google_genai:worker",
+                    structured_output=StructuredOutputMethod.JSON_PROMPT,
+                ),
                 synthesizer=ModelSpec(model="google_genai:synthesizer"),
                 fallbacks={},
             ),
             "graph": graph or GraphSettings(),
             "memory": memory or MemorySettings(checkpointer="memory"),
+            "research": research or ResearchSettings(),
         }
     )
     models = {
         "router": ScriptedChatModel(replies=list(router or [])),
         "guard": ScriptedChatModel(),
-        "worker": ScriptedChatModel(replies=list(worker or [])),
+        "worker": ScriptedChatModel(replies=list(worker or []), respond=respond),
         "synthesizer": ScriptedChatModel(replies=list(synthesizer or [])),
     }
     llm = LLMFactory(settings, builder=lambda spec, _s: models[spec.name])
     fake_retriever = retriever or FakeRetriever()
     compiled = compile_graph(
-        GraphDeps(settings=settings, llm=llm, retriever=fake_retriever, tools=tools),
+        GraphDeps(
+            settings=settings,
+            llm=llm,
+            retriever=fake_retriever,
+            tools=tools,
+            documents=documents,
+        ),
         checkpointer or InMemorySaver(serde=checkpoint_serializer()),
     )
     return Harness(

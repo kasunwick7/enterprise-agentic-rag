@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -45,10 +47,10 @@ def test_data_is_deterministic_and_matches_the_corpus(tmp_path: Path) -> None:
     assert a.tickets(limit=50) == b.tickets(limit=50)
     # Failures spike on the incident dates of the knowledge base, for the affected service.
     rows = a.transaction_stats(
-        TODAY.replace(month=1, day=28), TODAY.replace(month=1, day=30), "payment-gateway"
+        TODAY.replace(month=1, day=25), TODAY.replace(month=1, day=27), "payment-gateway"
     )
     rates = {r["day"]: r["failure_rate_pct"] for r in rows}
-    assert rates["2026-01-29"] > 4 * max(rates["2026-01-28"], rates["2026-01-30"])
+    assert rates["2026-01-26"] > 4 * max(rates["2026-01-25"], rates["2026-01-27"])
     linked = {t["linked_incident"] for t in a.tickets(limit=50)}
     assert {inc for *_, inc in INCIDENTS} <= linked
 
@@ -107,12 +109,12 @@ async def test_transaction_stats_validates_ranges(db: EnterpriseStore) -> None:
     good = await call(
         db,
         "get_transaction_stats",
-        {"date_from": "2026-01-27", "date_to": "2026-01-31", "service": "payment-gateway"},
+        {"date_from": "2026-01-24", "date_to": "2026-01-31", "service": "payment-gateway"},
         meta(),
     )
     assert not good.is_error
     totals = good.structured_content["totals"]  # type: ignore[index]
-    assert totals["worst_day"]["day"] == "2026-01-29"
+    assert totals["worst_day"]["day"] == "2026-01-26"
     too_long = await call(
         db, "get_transaction_stats", {"date_from": "2026-01-01", "date_to": "2026-06-30"}, meta()
     )
@@ -179,3 +181,16 @@ async def test_tools_declare_read_only_or_destructive(db: EnterpriseStore) -> No
     assert hints["block_card"] is False
     assert hints["update_ticket_status"] is False
     assert all(v for k, v in hints.items() if k not in ("block_card", "update_ticket_status"))
+
+
+def test_a_database_from_an_older_seed_is_rebuilt(tmp_path: Path) -> None:
+    path = tmp_path / "old.sqlite"
+    store = EnterpriseStore(path, today=TODAY)
+    store.set_card_status("CARD-10001", "blocked")
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA user_version = 1")
+    rebuilt = EnterpriseStore(path, today=TODAY)
+    card = rebuilt.card("CARD-10001")
+    assert card is not None
+    assert card["status"] == "active"  # fresh data
+    EnterpriseStore(path, today=TODAY)  # current version: kept as is

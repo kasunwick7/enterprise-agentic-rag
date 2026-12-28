@@ -26,11 +26,12 @@ from langgraph.graph.message import add_messages
 from pydantic import BaseModel, ConfigDict, Field
 
 from bank_assistant.errors import AppError
+from bank_assistant.research.models import Finding, ResearchReport, Section
 from bank_assistant.retrieval.filters import SearchFilters
 from bank_assistant.retrieval.hybrid import Evidence
 from bank_assistant.tools.models import PendingAction, ToolResult
 
-AgentName = Literal["retrieval", "tools"]  # grows with the research agent
+AgentName = Literal["retrieval", "research", "tools"]
 
 
 class SearchTask(BaseModel):
@@ -45,7 +46,7 @@ class PlanStep(BaseModel):
 
     agent: AgentName
     searches: list[SearchTask] = Field(default_factory=list)
-    task: str | None = None  # for the tool agent: what to find out or do
+    task: str | None = None  # for the tool and research agents: what to find out or do
 
 
 class RetrievalLog(BaseModel):
@@ -133,6 +134,7 @@ class AgentState(TypedDict, total=False):
     evidence: Annotated[list[Evidence], merge_evidence]
     retrievals: Annotated[list[RetrievalLog], operator.add]
     tool_results: Annotated[list[ToolResult], operator.add]
+    research: ResearchReport | None  # the research agent's report, if it ran this turn
     # A write the tool agent wants to make; the approval node pauses the graph until a person
     # decides. Set by the tool agent, cleared by the approval node.
     pending_action: PendingAction | None
@@ -153,6 +155,9 @@ STATE_TYPES: tuple[type, ...] = (
     AnswerInfo,
     ToolResult,
     PendingAction,
+    Section,
+    Finding,
+    ResearchReport,
     Evidence,
     SearchFilters,
 )

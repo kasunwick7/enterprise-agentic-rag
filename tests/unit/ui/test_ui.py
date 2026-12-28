@@ -387,3 +387,122 @@ def test_streamlit_app_asks_for_approval_then_continues() -> None:
     assert "Card CARD-10007 is now blocked [T1]." in text
     assert "Approval needed" not in text
     assert not at.chat_input[0].disabled
+
+
+# --- research ------------------------------------------------------------------------------
+
+PROGRAM = 'docs = list_documents(type="incident")\nfor d in docs:\n    collect(d["doc_id"])'
+RESEARCH_TURN: list[dict[str, Any]] = [
+    activity(
+        "node",
+        "research_agent",
+        "Research agent started",
+        "started",
+        label="Research agent",
+        task_id="a",
+    ),
+    activity("research", "research_agent", "Researching: recurring causes", "started"),
+    activity(
+        "node",
+        "research_agent/plan",
+        "started",
+        "started",
+        label="Research · write exploration program",
+        task_id="p",
+    ),
+    activity(
+        "research", "research_agent", "Program written: list incidents", "completed", code=PROGRAM
+    ),
+    activity(
+        "node", "research_agent/plan", "finished", "completed", duration_ms=900.0, task_id="p"
+    ),
+    activity(
+        "research",
+        "research_agent",
+        "Exploration selected 8 sections from 4 documents",
+        "completed",
+        notes=["4 incidents", "connection_pool_exhaustion: 2"],
+    ),
+    # Two batches run in parallel: the same node twice, told apart by task id.
+    activity(
+        "node",
+        "research_agent/analyze",
+        "started",
+        "started",
+        label="Research · analyse batch",
+        task_id="b1",
+    ),
+    activity(
+        "node",
+        "research_agent/analyze",
+        "started",
+        "started",
+        label="Research · analyse batch",
+        task_id="b2",
+    ),
+    activity(
+        "node", "research_agent/analyze", "finished", "completed", duration_ms=1200.0, task_id="b2"
+    ),
+    activity(
+        "node", "research_agent/analyze", "finished", "failed", duration_ms=300.0, task_id="b1"
+    ),
+    activity("research", "research_agent", "Report: 3 findings citing 6 sections", "completed"),
+    activity("node", "research_agent", "finished", "completed", duration_ms=5000.0, task_id="a"),
+]
+
+
+def test_panel_folds_research_steps_and_parallel_batches() -> None:
+    panel = ActivityPanel()
+    for event in RESEARCH_TURN[:8]:
+        panel.apply(event)
+    assert panel.active_node == "research_agent/analyze"
+    for event in RESEARCH_TURN[8:10]:
+        panel.apply(event)
+    assert panel.active_node == "research_agent"  # back to the enclosing node
+
+    batches = [r for r in panel.timeline if r.node == "research_agent/analyze"]
+    assert [(r.task_id, r.status, r.duration_ms) for r in batches] == [
+        ("b1", "failed", 300.0),
+        ("b2", "completed", 1200.0),
+    ]
+    assert batches[0].nested
+    assert batches[0].label == "Research · analyse batch"
+
+    for event in RESEARCH_TURN[10:]:
+        panel.apply(event)
+    assert panel.research_code == PROGRAM
+    assert panel.research_notes == ["4 incidents", "connection_pool_exhaustion: 2"]
+    assert panel.research[-1] == ("completed", "Report: 3 findings citing 6 sections")
+    restored = ActivityPanel.from_snapshot(panel.snapshot())
+    assert restored.research == panel.research
+    assert restored.timeline[1].title == "Research · write exploration program"
+
+
+class ResearchApi(FakeApi):
+    def stream_chat(self, token: str, thread_id: str, message: str) -> Iterator[dict[str, Any]]:
+        self.prompts.append(message)
+        yield from RESEARCH_TURN
+        yield {
+            "event": "final",
+            "message": "Pool exhaustion recurred [1].",
+            "intent": "knowledge",
+            "answer": {},
+        }
+
+
+@pytest.mark.usefixtures("static_app_settings")
+def test_streamlit_app_shows_the_research_section() -> None:
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.session_state["client_override"] = ResearchApi()
+    at.run()
+    at.button[0].click().run()
+    at.chat_input[0].set_value("What were the recurring causes?").run()
+    assert not at.exception
+    text = " ".join(m.value for m in at.markdown)
+    assert "Research agent" in text
+    assert "recursive exploration" in text
+    assert "Report: 3 findings citing 6 sections" in text
+    assert "Research · analyse batch" in text
+    assert any(c.value == PROGRAM for c in at.code)
+    captions = " ".join(c.value for c in at.caption).replace("\\_", "_")
+    assert "connection_pool_exhaustion: 2" in captions

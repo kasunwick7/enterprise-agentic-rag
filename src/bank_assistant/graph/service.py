@@ -110,10 +110,20 @@ NODE_LABELS = {
     "begin_turn": "Load conversation memory",
     "supervisor": "Supervisor",
     "retrieval_agent": "Retrieval agent",
+    "research_agent": "Research agent",
     "tool_agent": "Tool agent",
     "approval": "Human approval",
     "response_agent": "Response agent",
     "summarize_memory": "Summarise memory",
+}
+# Nodes of the research subgraph (research/graph.py), shown nested under the research agent.
+RESEARCH_LABELS = {
+    "plan": "write exploration program",
+    "explore": "run exploration program",
+    "dispatch": "split into batches",
+    "analyze": "analyse batch",
+    "delegate": "delegate one level deeper",
+    "reduce": "merge findings",
 }
 _HANDLER_PREFIX = "__error_handler__"
 
@@ -287,9 +297,12 @@ class ChatService:
                         config,
                         context=context,
                         stream_mode=["messages", "custom", "tasks"],
+                        # The research agent runs a subgraph inside its node; without this
+                        # its progress events would not reach this stream (ADR 006).
+                        subgraphs=True,
                     ):
-                        mode, payload = cast(tuple[str, Any], item)
-                        event = self._translate(mode, payload, started)
+                        namespace, mode, payload = cast(tuple[tuple[str, ...], str, Any], item)
+                        event = self._translate(namespace, mode, payload, started)
                         if event is not None:
                             yield event
                     snapshot = await self.graph.aget_state(config)
@@ -344,20 +357,23 @@ class ChatService:
             finally:
                 clear_context()
 
-    def _translate(self, mode: str, payload: Any, started: dict[str, float]) -> ChatEvent | None:
+    def _translate(
+        self, namespace: tuple[str, ...], mode: str, payload: Any, started: dict[str, float]
+    ) -> ChatEvent | None:
         if mode == "custom":
             return ActivityEvent.model_validate(payload)
         if mode == "messages":
             chunk, meta = payload
             if (
-                meta.get("langgraph_node") in STREAMED_NODES
+                not namespace  # only the main graph's answer, never a sub-call's output
+                and meta.get("langgraph_node") in STREAMED_NODES
                 and isinstance(chunk, AIMessageChunk)
                 and chunk.text
             ):
                 return TokenEvent(text=chunk.text)
             return None
         if mode == "tasks":
-            return _node_event(payload, started)
+            return _node_event(payload, started, depth=_research_depth(namespace))
         return None
 
     # --- conversations ----------------------------------------------------------------------
@@ -402,17 +418,38 @@ class ChatService:
         return dict(zip(names, results, strict=True))
 
 
-def _node_event(payload: dict[str, Any], started: dict[str, float]) -> ActivityEvent | None:
+def _research_depth(namespace: tuple[str, ...]) -> int | None:
+    """None for the main graph; otherwise how deep in the research recursion the task runs
+    (0 = the first research level). Namespaces look like ("research_agent:<id>",
+    "delegate:<id>", ...): each ``delegate`` is one level of recursion."""
+    if not namespace:
+        return None
+    return sum(1 for part in namespace if part.split(":", 1)[0] == "delegate")
+
+
+def _node_event(
+    payload: dict[str, Any], started: dict[str, float], depth: int | None = None
+) -> ActivityEvent | None:
     """Map LangGraph task start/finish to activity events (the panel's "active node")."""
     name = str(payload.get("name", ""))
     task_id = str(payload.get("id", ""))
     recovering = name.startswith(_HANDLER_PREFIX)
     node = name.removeprefix(_HANDLER_PREFIX)
     label = NODE_LABELS.get(node, node)
+    if depth is not None:  # a step inside the research subgraph
+        step = RESEARCH_LABELS.get(node, node)
+        label = f"Research · {step}" + (f" (depth {depth})" if depth else "")
+        node = f"research_agent/{node}"
     if "triggers" in payload:  # task started
         started[task_id] = time.perf_counter()
         message = f"Recovering from a {label} failure" if recovering else f"{label} started"
-        return ActivityEvent(kind=ActivityKind.NODE, node=node, status="started", message=message)
+        return ActivityEvent(
+            kind=ActivityKind.NODE,
+            node=node,
+            status="started",
+            message=message,
+            data={"label": label, "task_id": task_id},
+        )
     t0 = started.pop(task_id, None)
     ms = round((time.perf_counter() - t0) * 1000, 1) if t0 is not None else None
     if payload.get("error"):
@@ -421,14 +458,14 @@ def _node_event(payload: dict[str, Any], started: dict[str, float]) -> ActivityE
             node=node,
             status="failed",
             message=f"{label} failed",
-            data={"duration_ms": ms},
+            data={"duration_ms": ms, "task_id": task_id},
         )
     return ActivityEvent(
         kind=ActivityKind.NODE,
         node=node,
         status="completed",
         message=f"{label} finished",
-        data={"duration_ms": ms, "recovery": recovering},
+        data={"duration_ms": ms, "recovery": recovering, "task_id": task_id},
     )
 
 
