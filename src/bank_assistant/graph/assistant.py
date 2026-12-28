@@ -21,15 +21,35 @@ from bank_assistant.limits.redis_client import open_redis
 from bank_assistant.llm import LLMFactory
 from bank_assistant.logging_setup import get_logger
 from bank_assistant.observability import configure_tracing
+from bank_assistant.resilience.breaker import BreakerBoard
+from bank_assistant.resilience.faults import FaultInjector
+from bank_assistant.resilience.guard import Resilience
 from bank_assistant.retrieval.factory import build_retriever, open_indexes
 from bank_assistant.tools.executor import ToolExecutor
 from bank_assistant.tools.mcp_client import McpToolSource
-from bank_assistant.tools.sandbox import DockerSandbox, build_sandbox
+from bank_assistant.tools.sandbox import DockerSandbox, build_sandbox, guard_sandbox
 
 log = get_logger(__name__)
 
 
-def build_tools(settings: Settings, checks: dict[str, HealthCheck]) -> ToolExecutor | None:
+def build_resilience(settings: Settings) -> Resilience:
+    r = settings.resilience
+    faults = FaultInjector(enabled=settings.fault_injection_allowed, slow_s=r.slow_fault_s)
+    if r.faults:
+        faults.set(r.faults)
+    return Resilience(
+        BreakerBoard(
+            failure_threshold=r.failure_threshold,
+            recovery_s=r.recovery_s,
+            enabled=r.breakers_enabled,
+        ),
+        faults,
+    )
+
+
+def build_tools(
+    settings: Settings, checks: dict[str, HealthCheck], resilience: Resilience | None = None
+) -> ToolExecutor | None:
     t = settings.tools
     if not t.enabled:
         return None
@@ -37,18 +57,26 @@ def build_tools(settings: Settings, checks: dict[str, HealthCheck]) -> ToolExecu
     if t.mcp.actor_secret is None:
         log.warning("mcp_disabled", reason="TOOLS__MCP__ACTOR_SECRET is not set")
     else:
-        mcp = McpToolSource(t.mcp.url, timeout_s=t.mcp.timeout_s, catalog_ttl_s=t.mcp.catalog_ttl_s)
+        mcp = McpToolSource(
+            t.mcp.url,
+            timeout_s=t.mcp.timeout_s,
+            catalog_ttl_s=t.mcp.catalog_ttl_s,
+            resilience=resilience,
+        )
         checks["mcp_server"] = mcp.ping
     sandbox = build_sandbox(t.sandbox)
     if isinstance(sandbox, DockerSandbox):
         checks["sandbox"] = sandbox.ping
+    if sandbox is not None and resilience is not None:
+        sandbox = guard_sandbox(sandbox, resilience, t.sandbox.timeout_s)
     return ToolExecutor(t, mcp=mcp, sandbox=sandbox)
 
 
 @asynccontextmanager
 async def open_assistant(settings: Settings) -> AsyncIterator[ChatService]:
     configure_tracing(settings)
-    llm = LLMFactory(settings)
+    resilience = build_resilience(settings)
+    llm = LLMFactory(settings, resilience=resilience)
     llm.validate_all()  # fail at startup, not on the first question
     async with AsyncExitStack() as stack:
         indexes = await stack.enter_async_context(open_indexes(settings))
@@ -59,9 +87,10 @@ async def open_assistant(settings: Settings) -> AsyncIterator[ChatService]:
         deps = GraphDeps(
             settings=settings,
             llm=llm,
-            retriever=build_retriever(settings, indexes),
-            tools=build_tools(settings, checks),
+            retriever=build_retriever(settings, indexes, resilience=resilience),
+            tools=build_tools(settings, checks, resilience),
             documents=JsonDocumentStore(settings.ingestion.documents_dir),
+            resilience=resilience,
         )
         if indexes.dense is not None:
             checks["vector_store"] = indexes.dense.namespace_counts
@@ -84,4 +113,5 @@ async def open_assistant(settings: Settings) -> AsyncIterator[ChatService]:
             health_checks=checks,
             turn_locks=turn_locks,
             rate_limiter=rate_limiter,
+            resilience=resilience,
         )

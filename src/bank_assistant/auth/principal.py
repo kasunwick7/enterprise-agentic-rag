@@ -27,6 +27,7 @@ class Permission(StrEnum):
     PYTHON_ANALYSIS = "python_analysis"
     MCP_TOOLS = "mcp_tools"
     ADMIN_TOOLS = "admin_tools"
+    OPERATE = "operate"  # system operations: resilience drills, breaker resets (admin only)
 
 
 @dataclass(frozen=True)

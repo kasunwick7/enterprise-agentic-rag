@@ -564,3 +564,100 @@ def test_streamlit_app_shows_the_validation_verdict() -> None:
     assert "9 hours" not in text  # the rejected draft is gone
     assert "Unsupported claims found" in text  # the Guardrails section of the panel
     assert "rewritten after a failed check" in text  # st.badge renders as a Markdown badge
+
+
+# --- resilience ----------------------------------------------------------------------------
+
+
+def test_panel_lists_resilience_decisions() -> None:
+    panel = ActivityPanel()
+    panel.apply(activity("resilience", "resilience", "Injected fault: retrieval.dense", "failed"))
+    panel.apply(activity("resilience", "supervisor", "Time budget nearly used", "failed"))
+    assert [m for _, m in panel.resilience] == [
+        "Injected fault: retrieval.dense",
+        "Time budget nearly used",
+    ]
+    assert ActivityPanel.from_snapshot(panel.snapshot()).resilience == panel.resilience
+
+
+class OperatorApi(FakeApi):
+    def __init__(self) -> None:
+        super().__init__()
+        self.faults = ""
+        self.resets = 0
+
+    def health(self) -> dict[str, Any]:
+        circuits = {"retrieval.dense": "open"} if self.faults else {}
+        return {"status": "degraded" if self.faults else "ok", "checks": {}, "circuits": circuits}
+
+    def me(self, token: str) -> dict[str, Any]:
+        return {
+            "display_name": "Aisha Khan",
+            "role": "admin",
+            "clearance": "restricted",
+            "permissions": ["chat", "knowledge_search", "operate"],
+        }
+
+    def resilience(self, token: str) -> dict[str, Any]:
+        open_ = bool(self.faults)
+        return {
+            "breakers": [
+                {
+                    "name": "retrieval.dense",
+                    "label": "dense index",
+                    "state": "open" if open_ else "closed",
+                    "consecutive_failures": 3 if open_ else 0,
+                    "total_failures": 3 if open_ else 0,
+                    "rejected": 2 if open_ else 0,
+                    "retry_in_s": 20.0 if open_ else 0.0,
+                    "last_error": None,
+                }
+            ],
+            "faults": self.faults,
+            "fault_hits": {},
+            "fault_injection_allowed": True,
+            "catalog": {"retrieval.dense": "Dense index down: keyword (sparse) search only"},
+        }
+
+    def set_faults(self, token: str, faults: str) -> dict[str, Any]:
+        self.faults = faults
+        return self.resilience(token)
+
+    def clear_faults(self, token: str) -> dict[str, Any]:
+        self.faults = ""
+        return self.resilience(token)
+
+    def reset_breakers(self, token: str) -> dict[str, Any]:
+        self.resets += 1
+        return self.resilience(token)
+
+
+@pytest.mark.usefixtures("static_app_settings")
+def test_viewers_do_not_see_the_drills() -> None:
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.session_state["client_override"] = FakeApi()
+    at.run()
+    at.button[0].click().run()
+    assert not at.exception
+    assert not any("Resilience drills" in e.label for e in at.expander)
+
+
+@pytest.mark.usefixtures("static_app_settings")
+def test_an_operator_starts_and_resets_a_drill_from_the_sidebar() -> None:
+    api = OperatorApi()
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.session_state["client_override"] = api
+    at.run()
+    at.button[0].click().run()
+    assert any(e.label == "Resilience drills" for e in at.expander)
+    at.multiselect[0].select("retrieval.dense").run()
+    next(b for b in at.button if b.label == "Apply").click().run()
+    assert not at.exception
+    assert api.faults == "retrieval.dense"
+    assert any(e.label == "Resilience drills (1 active)" for e in at.expander)
+    captions = " ".join(c.value for c in at.caption)
+    assert "dense index: open" in captions
+    assert "retrieval.dense: open" in captions  # the health line under the sidebar
+    next(b for b in at.button if b.label == "Reset").click().run()
+    assert api.faults == ""
+    assert api.resets == 1

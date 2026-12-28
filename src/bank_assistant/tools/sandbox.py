@@ -34,8 +34,9 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from bank_assistant.config import SandboxSettings
-from bank_assistant.errors import ToolInputError, ToolTimeoutError
+from bank_assistant.errors import ToolError, ToolInputError, ToolTimeoutError
 from bank_assistant.logging_setup import get_logger
+from bank_assistant.resilience.guard import Dependency, Resilience
 
 log = get_logger(__name__)
 
@@ -251,3 +252,31 @@ def build_sandbox(settings: SandboxSettings) -> Sandbox | None:
         log.warning("sandbox_local_mode", note="analysis code runs without isolation (dev only)")
         return LocalSandbox(settings)
     return None
+
+
+class GuardedSandbox:
+    """The sandbox behind a breaker, a hard timeout and fault injection (ADR 010).
+
+    Code that fails (an exception, a disallowed import) is a working sandbox and is not
+    counted; only the sandbox itself failing (Docker down, a hang) opens the breaker.
+    """
+
+    def __init__(self, inner: Sandbox, dep: Dependency) -> None:
+        self.inner = inner
+        self.dep = dep
+
+    async def run(self, code: str, data: dict[str, Any]) -> SandboxResult:
+        return await self.dep.call(lambda: self.inner.run(code, data))
+
+    async def ping(self) -> None:
+        ping = getattr(self.inner, "ping", None)
+        if ping is not None:
+            await ping()
+
+
+def guard_sandbox(sandbox: Sandbox, resilience: Resilience, timeout_s: float) -> GuardedSandbox:
+    # The container has its own limit; this outer bound also covers starting it.
+    dep = resilience.dependency(
+        "sandbox", ToolError, timeout_s=timeout_s + 15.0, label="Python sandbox"
+    )
+    return GuardedSandbox(sandbox, dep)

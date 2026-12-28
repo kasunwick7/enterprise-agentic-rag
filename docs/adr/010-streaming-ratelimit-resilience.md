@@ -57,6 +57,57 @@ and refill rate are configurable per role. Exceeding the limit returns HTTP 429 
   notice; reranker down → fused order; MCP down → the agent continues without that tool.
 - **Fault injection flags** (e.g. `FAULTS=pinecone_dense,mcp`) to demonstrate each path live.
 
+**As built (Phase 9):** `resilience/{retry, breaker, faults, guard, deadline}.py`.
+
+*One wrapper for every outside call* (`Dependency.call`): open breaker → refuse at once; else
+inside a hard timeout, an injected fault if any, then the real call; the outcome goes to the
+breaker. Failures surface as the caller's own error type (an `EmbeddingError` that is also a
+`CircuitOpenError`), so every fallback written in Phases 2-7 applies unchanged. Wrapped:
+dense and sparse queries, query embedding, the reranker, each model candidate of each slot,
+the MCP transport and the Python sandbox. Ingestion is not wrapped: a batch job should see the
+real error.
+
+*Breakers:* 3 transient failures in a row open one for 30 s, then one trial call (half-open).
+Only transient errors count; a 400, a refused tool or failing user code means the service
+answered. Per process (each replica learns an outage within 3 calls; sharing state in Redis
+would couple every call to Redis) and, for models, per **slot and candidate**
+(`llm.router.primary`), so one agent's failures do not pause another's model. An open primary
+sends the slot straight to its fallback. Measured live: a dead dense index cost the first turn
+its timeouts; later turns skipped it and took 7.8 s.
+
+*Fault injection* (`RESILIENCE__FAULTS`, or `PUT /v1/ops/faults` / the sidebar's "Resilience
+drills" for admins): targets are hierarchical names (`retrieval.dense`, `llm.primary`,
+`mcp:timeout`, `node.research_agent`, `vector_db`), modes `error | timeout | slow`, optional
+`@rate`. Faults run through the real timeouts, retries, breakers and fallbacks. Refused in
+prod three ways: settings validation, a disabled injector, and graph nodes not wrapped with it.
+
+*The butterfly effect.* The failure we design against is not one component failing but one
+failure spreading. Four ways it spreads here, and what stops each:
+1. **Through shared state.** LangGraph discards a failed node's writes; each node's error
+   handler records an `AgentError` and routes somewhere safe (ADR 004), so a crashed agent
+   cannot leave half a result for the next one. Tested by crashing every agent in turn: each
+   turn still ends with an answer (`test_resilience_flow.py`).
+2. **Through retries.** Node retries only for transient errors, never for an open circuit or a
+   spent budget, and never for nodes whose work is not idempotent (tools, the answer).
+3. **Through time.** Node timeouts add up to more than the turn (60 + 60 + 180 + 180 > 240 s),
+   so a slow research step could spend the whole turn and the *answer* would be what timed
+   out: the user gets nothing for the work that succeeded. A turn deadline (5 s before the
+   hard timeout) caps work before the answer at *time left minus `answer_reserve_s`* (60 s),
+   the supervisor stops dispatching below `min_step_s`, and the output guard skips grounding
+   or a rewrite rather than delay the answer. The input guard and supervisor are never capped:
+   a starved security check would fail closed and refuse everything, and the supervisor is the
+   node that decides to answer now.
+4. **Through health checks.** Readiness returned 503 when any dependency failed. Every replica
+   sees the same Pinecone outage, so the orchestrator would pull all of them, turning a
+   degraded service into none. Now only the checkpointer (needed by every turn) makes the API
+   not ready; anything else, including open breakers, reports `degraded` with 200.
+
+Drills found two flaws in the first budget design, both fixed: the answer node kept a margin
+as large as its reserve, so it got no time at all; and capping the input guard made a short
+turn refuse the user. Live drills also showed that the planner had no backup model, so every
+free-tier 503 silently downgraded a turn to a plain search (no research, no tools); it now
+fails over to Gemma like the guard and answer slots.
+
 ## Consequences
 - Redis becomes a required service in Compose.
 - Fault injection code must never be active in production; it is disabled unless

@@ -22,6 +22,7 @@ from mcp_types import RequestParamsMeta
 from bank_assistant.auth.actor import META_KEY
 from bank_assistant.errors import MCPError
 from bank_assistant.logging_setup import get_logger
+from bank_assistant.resilience.guard import Resilience
 from bank_assistant.tools.models import ToolSpec
 from bank_assistant.tools.policy import MCP_TOOL_RULES
 
@@ -60,9 +61,21 @@ def clean_schema(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 class McpToolSource:
-    def __init__(self, target: McpTarget, *, timeout_s: float, catalog_ttl_s: float) -> None:
+    def __init__(
+        self,
+        target: McpTarget,
+        *,
+        timeout_s: float,
+        catalog_ttl_s: float,
+        resilience: Resilience | None = None,
+    ) -> None:
         self.target = target
         self.timeout_s = timeout_s
+        # Breaker, timeout and fault injection around the transport only (ADR 010). A tool
+        # that answers "forbidden" or "unknown card" is a working server, not a failure.
+        self.dep = (resilience or Resilience.disabled()).dependency(
+            "mcp", MCPError, timeout_s=timeout_s, label="MCP server"
+        )
         self.catalog_ttl_s = catalog_ttl_s
         self._catalog: list[ToolSpec] = []
         self._fetched_at = float("-inf")
@@ -74,8 +87,7 @@ class McpToolSource:
             if time.monotonic() - self._fetched_at < self.catalog_ttl_s:
                 return self._catalog
             try:
-                async with asyncio.timeout(self.timeout_s), Client(self.target) as client:
-                    listed = await client.list_tools()
+                listed = await self.dep.call(self._list_tools)
             except Exception as exc:
                 self.available = False
                 # Retry soon, not after a whole TTL: the server may just be starting.
@@ -106,6 +118,21 @@ class McpToolSource:
             log.info("mcp_catalog_loaded", tools=[t.name for t in catalog])
             return catalog
 
+    async def _list_tools(self) -> Any:
+        try:
+            async with Client(self.target) as client:
+                return await client.list_tools()
+        except Exception as exc:  # transport errors arrive as ExceptionGroups: name them
+            raise MCPError(f"tool listing failed: {type(exc).__name__}: {exc}"[:300]) from exc
+
+    async def _call_tool(self, name: str, arguments: dict[str, Any], actor_token: str) -> Any:
+        try:
+            async with Client(self.target) as client:
+                meta = cast(RequestParamsMeta, {META_KEY: actor_token})
+                return await client.call_tool(name, arguments, meta=meta)
+        except Exception as exc:
+            raise MCPError(f"{name} failed: {type(exc).__name__}: {exc}"[:300]) from exc
+
     async def ping(self) -> None:
         """Health check: a fresh connection and tool listing (bypasses the catalog cache)."""
         async with asyncio.timeout(self.timeout_s), Client(self.target) as client:
@@ -114,14 +141,7 @@ class McpToolSource:
     async def call(self, name: str, arguments: dict[str, Any], actor_token: str) -> tuple[str, Any]:
         """Return (text for the LLM, structured result). Tool-level failures (forbidden,
         invalid arguments, unknown card) come back as ``MCPError`` with the server's message."""
-        try:
-            async with asyncio.timeout(self.timeout_s), Client(self.target) as client:
-                meta = cast(RequestParamsMeta, {META_KEY: actor_token})
-                result = await client.call_tool(name, arguments, meta=meta)
-        except TimeoutError as exc:
-            raise MCPError(f"{name} timed out after {self.timeout_s:.0f} s") from exc
-        except Exception as exc:
-            raise MCPError(f"{name} failed: {type(exc).__name__}: {exc}"[:300]) from exc
+        result = await self.dep.call(lambda: self._call_tool(name, arguments, actor_token))
         text = "\n".join(getattr(c, "text", "") for c in result.content).strip()
         if result.is_error:
             raise MCPError(text or f"{name} failed", user_message=text or None)

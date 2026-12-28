@@ -39,6 +39,11 @@ _RESEARCH_ICON = {
     "failed": ":orange[:material/report:]",
     "info": ":material/account_tree:",
 }
+_RESILIENCE_ICON = {
+    "completed": ":green[:material/power:]",
+    "failed": ":orange[:material/power_off:]",
+    "info": ":blue[:material/timer:]",
+}
 _GUARD_ICON = {
     "completed": ":green[:material/shield:]",
     "failed": ":red[:material/gpp_bad:]",
@@ -151,6 +156,13 @@ def activity_panel(panel: ActivityPanel | None) -> None:
         st.markdown("**Memory**")
         for line in panel.memory or ["—"]:
             st.caption(safe(line))
+
+    if panel.resilience:  # only when something failed over, was skipped or was injected
+        with st.container(border=True):
+            st.markdown("**Resilience**")
+            for status, message in panel.resilience:
+                icon = _RESILIENCE_ICON.get(status, "")
+                st.markdown(f"{icon} {safe(message)}")
 
     with st.container(border=True):
         st.markdown("**Guardrails**")

@@ -1,9 +1,9 @@
-"""Shared resilience helpers: deciding what is worth retrying.
+"""Deciding what is worth retrying, and how to back off.
 
 Retrying is only useful for *transient* failures (rate limits, timeouts, 5xx). Retrying a 400
 ("invalid request") or a 401 ("bad key") just wastes time and quota, and hides the real error.
 SDKs signal status in different ways (``status_code``, ``code``, ``status``), so we inspect all
-of them. Circuit breakers will build on this in the resilience phase.
+of them. Circuit breakers (breaker.py) count only these failures.
 """
 
 from __future__ import annotations

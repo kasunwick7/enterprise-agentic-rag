@@ -8,6 +8,10 @@
     POST   /v1/threads/{thread_id}/approval approve or reject the pending action (SSE)
     GET    /v1/threads/{thread_id}/messages conversation history and any pending action
     DELETE /v1/threads/{thread_id}          forget a conversation
+    GET    /v1/ops/resilience               breakers and active faults (operate permission)
+    PUT    /v1/ops/faults                   set injected faults (dev/test only)
+    DELETE /v1/ops/faults                   clear injected faults
+    POST   /v1/ops/breakers/reset           close every breaker
 
 SSE stream: ``event: activity | token | approval | final | error``, ``data:`` the event as
 JSON, ``id:`` a sequence number. ``final`` is authoritative; tokens are a draft (ADR 009).
@@ -41,21 +45,38 @@ from bank_assistant.api.deps import (
     RateLimit,
     RequestIdDep,
     ServiceDep,
+    require,
 )
 from bank_assistant.api.errors import problem_response
 from bank_assistant.api.schemas import (
     THREAD_ID_PATTERN,
+    BreakerOut,
+    FaultsRequest,
     HealthResponse,
     MeResponse,
     MessageOut,
+    ResilienceStatus,
     ThreadMessages,
 )
-from bank_assistant.errors import AppError, ConflictError
-from bank_assistant.graph.service import ApprovalEvent, ChatEvent, ErrorEvent, FinalEvent
+from bank_assistant.auth.principal import Permission, Principal
+from bank_assistant.errors import AppError, AuthorizationError, ConflictError, InvalidRequestError
+from bank_assistant.graph.service import (
+    ApprovalEvent,
+    ChatEvent,
+    ChatService,
+    ErrorEvent,
+    FinalEvent,
+)
+from bank_assistant.logging_setup import get_logger
+from bank_assistant.resilience.faults import CATALOG as FAULT_CATALOG
+
+log = get_logger(__name__)
 
 ThreadIdPath = Annotated[str, Path(pattern=THREAD_ID_PATTERN)]
 
 health = APIRouter(tags=["health"])
+# Without these no turn can complete: conversation state is read and written every turn.
+CRITICAL_CHECKS = ("checkpointer",)
 v1 = APIRouter(prefix="/v1")
 _chat_limit = [Depends(RateLimit("chat"))]
 _read_limit = [Depends(RateLimit("read"))]
@@ -78,9 +99,16 @@ async def ready(request: Request) -> JSONResponse:
             checks["identity_provider"] = await request.app.state.auth.health()
     except Exception as exc:
         checks["identity_provider"] = f"error: {type(exc).__name__}"
-    ok = all(v == "ok" for v in checks.values())
-    body = HealthResponse(status="ok" if ok else "degraded", version=__version__, checks=checks)
-    return JSONResponse(body.model_dump(), status_code=200 if ok else 503)
+    circuits = {k: v for k, v in service.circuits().items() if v != "closed"}
+    # Not ready (503) only when no turn can work at all. A search index, the MCP server or the
+    # identity provider being down degrades answers but does not stop them, and every replica
+    # sees the same outage: failing readiness for it would take the whole service offline,
+    # turning one dependency's failure into a total one (ADR 010).
+    down = [k for k in CRITICAL_CHECKS if checks.get(k, "ok") != "ok"]
+    healthy = all(v == "ok" for v in checks.values()) and not circuits
+    status = "down" if down else "ok" if healthy else "degraded"
+    body = HealthResponse(status=status, version=__version__, checks=checks, circuits=circuits)
+    return JSONResponse(body.model_dump(), status_code=503 if down else 200)
 
 
 @v1.get("/me", response_model=MeResponse, tags=["identity"], dependencies=_read_limit)
@@ -201,3 +229,66 @@ async def delete_thread(
 ) -> Response:
     await service.delete_thread(principal, thread_id)
     return Response(status_code=204)
+
+
+# --- operations (ADR 010) -----------------------------------------------------------------------
+
+OperatorDep = Annotated[Principal, Depends(require(Permission.OPERATE))]
+
+
+def _resilience_status(service: ChatService) -> ResilienceStatus:
+    r = service.resilience
+    return ResilienceStatus(
+        breakers=[BreakerOut.model_validate(b) for b in r.breakers.snapshot()],
+        faults=r.faults.spec,
+        fault_hits=dict(r.faults.hits),
+        fault_injection_allowed=r.faults.enabled,
+        catalog=FAULT_CATALOG if r.faults.enabled else {},
+    )
+
+
+@v1.get(
+    "/ops/resilience",
+    response_model=ResilienceStatus,
+    tags=["operations"],
+    dependencies=_read_limit,
+)
+async def resilience_status(principal: OperatorDep, service: ServiceDep) -> ResilienceStatus:
+    return _resilience_status(service)
+
+
+@v1.put(
+    "/ops/faults", response_model=ResilienceStatus, tags=["operations"], dependencies=_read_limit
+)
+async def set_faults(
+    body: FaultsRequest, principal: OperatorDep, service: ServiceDep
+) -> ResilienceStatus:
+    faults = service.resilience.faults
+    if not faults.enabled:
+        raise AuthorizationError("fault injection is disabled in production")
+    try:
+        faults.set(body.faults)
+    except ValueError as exc:
+        raise InvalidRequestError(str(exc), user_message=str(exc)) from exc
+    log.warning("faults_changed_by", user_id=principal.user_id, faults=faults.spec)
+    return _resilience_status(service)
+
+
+@v1.delete(
+    "/ops/faults", response_model=ResilienceStatus, tags=["operations"], dependencies=_read_limit
+)
+async def clear_faults(principal: OperatorDep, service: ServiceDep) -> ResilienceStatus:
+    service.resilience.faults.clear()
+    return _resilience_status(service)
+
+
+@v1.post(
+    "/ops/breakers/reset",
+    response_model=ResilienceStatus,
+    tags=["operations"],
+    dependencies=_read_limit,
+)
+async def reset_breakers(principal: OperatorDep, service: ServiceDep) -> ResilienceStatus:
+    service.resilience.breakers.reset()
+    log.warning("breakers_reset_by", user_id=principal.user_id)
+    return _resilience_status(service)

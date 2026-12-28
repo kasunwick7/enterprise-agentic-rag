@@ -51,6 +51,8 @@ from bank_assistant.guardrails.text import normalize
 from bank_assistant.limits.locks import LocalTurnLocks, TurnLocks
 from bank_assistant.limits.ratelimit import Decision, MemoryRateLimiter, RateLimiter
 from bank_assistant.logging_setup import bind_context, clear_context, get_logger
+from bank_assistant.resilience import deadline
+from bank_assistant.resilience.guard import Resilience
 from bank_assistant.tools.models import PendingAction, ToolResult
 
 log = get_logger(__name__)
@@ -143,6 +145,7 @@ class ChatService:
         turn_locks: TurnLocks | None = None,
         rate_limiter: RateLimiter | None = None,
         clock: Callable[[], dt.datetime] | None = None,
+        resilience: Resilience | None = None,
     ) -> None:
         self.graph = graph
         self.settings = settings
@@ -151,6 +154,7 @@ class ChatService:
         self.turn_locks: TurnLocks = turn_locks or LocalTurnLocks()
         self.rate_limiter: RateLimiter = rate_limiter or MemoryRateLimiter()
         self.clock = clock or (lambda: dt.datetime.now(dt.UTC))  # injectable for tests
+        self.resilience = resilience or Resilience.disabled()
 
     # --- request checks (also called by the API *before* it starts streaming) ---------------
 
@@ -312,8 +316,12 @@ class ChatService:
             bind_context(request_id=request_id, user_id=principal.user_id, thread_id=thread_id)
             log.info("turn_started", resume=isinstance(graph_input, Command))
             started: dict[str, float] = {}
+            # The hard timeout ends the turn; the budget, a little earlier, lets every node
+            # plan around the time left so the answer is not the step that gets cut off.
+            hard_s = self.settings.graph.turn_timeout_s
+            budget = deadline.start(max(hard_s - 5.0, hard_s * 0.9))
             try:
-                async with asyncio.timeout(self.settings.graph.turn_timeout_s):
+                async with asyncio.timeout(hard_s):
                     async for item in self.graph.astream(
                         graph_input,
                         config,
@@ -377,6 +385,7 @@ class ChatService:
                     retryable=True,
                 )
             finally:
+                deadline.end(budget)
                 clear_context()
 
     def _translate(
@@ -425,6 +434,10 @@ class ChatService:
             return
         await checkpointer.adelete_thread(scoped)
         log.info("thread_deleted", thread_id=thread_id, user_id=principal.user_id)
+
+    def circuits(self) -> dict[str, str]:
+        """Every breaker's state (``closed`` / ``open`` / ``half_open``), for health and ops."""
+        return {b["name"]: b["state"] for b in self.resilience.breakers.snapshot()}
 
     async def health(self, timeout_s: float = 3.0) -> dict[str, str]:
         async def run(check: HealthCheck) -> str:

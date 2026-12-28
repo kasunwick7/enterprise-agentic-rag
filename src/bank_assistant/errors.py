@@ -169,3 +169,25 @@ class ToolInputError(ToolError):
 
     code = "tool_invalid_input"
     http_status = 422
+
+
+# --- resilience (ADR 010) -----------------------------------------------------------------------
+
+
+class CircuitOpenError(DependencyError):
+    """Refused without calling: the dependency failed repeatedly and is paused.
+
+    Not retryable: retrying at once would hit the same open circuit. Raised as a subclass of the
+    caller's own error type (see ``resilience.guard.error_for``), so existing fallbacks such as
+    ``except EmbeddingError`` keep working.
+    """
+
+    code = "circuit_open"
+    retryable = False
+
+
+class InjectedFaultError(DependencyError):
+    """A fault injected on purpose (dev/test only) to rehearse an outage. Behaves like a real
+    transient failure, so retries, breakers and fallbacks all react as they would in production."""
+
+    code = "injected_fault"

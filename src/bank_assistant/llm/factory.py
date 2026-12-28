@@ -26,9 +26,11 @@ from langchain_core.runnables import Runnable
 from pydantic import BaseModel
 
 from bank_assistant.config import ModelSlot, ModelSpec, Settings
-from bank_assistant.errors import ConfigurationError
+from bank_assistant.errors import ConfigurationError, LLMError
+from bank_assistant.llm.guarded import GuardedRunnable
 from bank_assistant.llm.registry import provider_info
 from bank_assistant.llm.structured import structured_runnable
+from bank_assistant.resilience.guard import Resilience
 
 ModelBuilder = Callable[[ModelSpec, Settings], BaseChatModel]
 
@@ -54,16 +56,43 @@ def build_chat_model(spec: ModelSpec, settings: Settings) -> BaseChatModel:
 class ModelCandidate:
     spec: ModelSpec
     model: BaseChatModel
+    name: str = ""  # "llm.<slot>.primary" / "llm.<slot>.fallback1": breaker and fault target
 
 
 class ModelHandle:
     """All the ways an agent can use a slot's models, each with fallbacks applied correctly."""
 
-    def __init__(self, slot: ModelSlot, candidates: Sequence[ModelCandidate]) -> None:
+    def __init__(
+        self,
+        slot: ModelSlot,
+        candidates: Sequence[ModelCandidate],
+        resilience: Resilience | None = None,
+    ) -> None:
         if not candidates:
             raise ConfigurationError(f"slot '{slot}' has no models configured")
         self.slot = slot
         self.candidates = tuple(candidates)
+        self.resilience = resilience
+
+    def _guard[OutT](
+        self,
+        candidate: ModelCandidate,
+        runnable: Runnable[LanguageModelInput, OutT],
+        calls: int = 1,
+    ) -> Runnable[LanguageModelInput, OutT]:
+        """Breaker + hard timeout around one candidate (``calls``: repair attempts included)."""
+        if self.resilience is None:
+            return runnable
+        spec = candidate.spec
+        # The SDK's own timeout applies per attempt; this bounds all attempts together.
+        bound = spec.timeout_s * (1 + spec.max_retries) * calls + 5.0
+        dep = self.resilience.dependency(
+            candidate.name,
+            LLMError,
+            timeout_s=bound,
+            label=f"{self.slot.value} model {spec.name}",
+        )
+        return GuardedRunnable(runnable, dep)
 
     @property
     def primary(self) -> ModelSpec:
@@ -83,7 +112,7 @@ class ModelHandle:
 
     def chat(self) -> Runnable[LanguageModelInput, BaseMessage]:
         """Free-text chat (supports ``astream`` for token streaming)."""
-        return self._chain([c.model for c in self.candidates])
+        return self._chain([self._guard(c, c.model) for c in self.candidates])
 
     def structured[T: BaseModel](
         self, schema: type[T], *, max_repairs: int = 1
@@ -91,8 +120,12 @@ class ModelHandle:
         """Return ``schema`` instances, using each model's own structured-output strategy."""
         return self._chain(
             [
-                structured_runnable(
-                    c.model, c.spec.structured_output, schema, max_repairs=max_repairs
+                self._guard(
+                    c,
+                    structured_runnable(
+                        c.model, c.spec.structured_output, schema, max_repairs=max_repairs
+                    ),
+                    calls=1 + max_repairs,
                 )
                 for c in self.candidates
             ]
@@ -100,24 +133,35 @@ class ModelHandle:
 
     def with_tools(self, tools: Sequence[Any]) -> Runnable[LanguageModelInput, BaseMessage]:
         """Chat model that may answer with tool calls. Tools are bound to every candidate."""
-        return self._chain([c.model.bind_tools(tools) for c in self.candidates])
+        return self._chain([self._guard(c, c.model.bind_tools(tools)) for c in self.candidates])
 
 
 class LLMFactory:
     """Creates and caches one :class:`ModelHandle` per slot."""
 
-    def __init__(self, settings: Settings, builder: ModelBuilder = build_chat_model) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        builder: ModelBuilder = build_chat_model,
+        *,
+        resilience: Resilience | None = None,
+    ) -> None:
         self._settings = settings
         self._builder = builder
+        self.resilience = resilience
         self._handles: dict[ModelSlot, ModelHandle] = {}
 
     def for_slot(self, slot: ModelSlot) -> ModelHandle:
         if slot not in self._handles:
             candidates = [
-                ModelCandidate(spec, self._builder(spec, self._settings))
-                for spec in self._settings.llm.chain_for(slot)
+                ModelCandidate(
+                    spec,
+                    self._builder(spec, self._settings),
+                    f"llm.{slot.value}." + ("primary" if i == 0 else f"fallback{i}"),
+                )
+                for i, spec in enumerate(self._settings.llm.chain_for(slot))
             ]
-            self._handles[slot] = ModelHandle(slot, candidates)
+            self._handles[slot] = ModelHandle(slot, candidates, self.resilience)
         return self._handles[slot]
 
     def validate_all(self) -> None:

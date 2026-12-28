@@ -87,6 +87,26 @@ class ApiClient:
         messages: list[dict[str, Any]] = self.thread(token, thread_id)["messages"]
         return messages
 
+    # --- operations (admins: resilience drills, ADR 010) --------------------------------------
+
+    def resilience(self, token: str) -> dict[str, Any]:
+        body: dict[str, Any] = self._request("GET", "/v1/ops/resilience", token).json()
+        return body
+
+    def set_faults(self, token: str, faults: str) -> dict[str, Any]:
+        body: dict[str, Any] = self._request(
+            "PUT", "/v1/ops/faults", token, json={"faults": faults}
+        ).json()
+        return body
+
+    def clear_faults(self, token: str) -> dict[str, Any]:
+        body: dict[str, Any] = self._request("DELETE", "/v1/ops/faults", token).json()
+        return body
+
+    def reset_breakers(self, token: str) -> dict[str, Any]:
+        body: dict[str, Any] = self._request("POST", "/v1/ops/breakers/reset", token).json()
+        return body
+
     def delete_thread(self, token: str, thread_id: str) -> None:
         self._request("DELETE", f"/v1/threads/{thread_id}", token)
 

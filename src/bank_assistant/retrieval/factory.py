@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from bank_assistant.config import Settings
 from bank_assistant.errors import ConfigurationError
+from bank_assistant.resilience.guard import Resilience
 from bank_assistant.retrieval.bm25 import BM25Encoder
 from bank_assistant.retrieval.embeddings import Embedder, build_embedder
+from bank_assistant.retrieval.guarded import guard_retrieval
 from bank_assistant.retrieval.hybrid import HybridRetriever
-from bank_assistant.retrieval.rerank import PineconeReranker
-from bank_assistant.retrieval.vector_index import PineconeIndexes
+from bank_assistant.retrieval.rerank import PineconeReranker, Reranker
+from bank_assistant.retrieval.vector_index import PineconeIndexes, VectorIndex
 
 
 def load_bm25(settings: Settings) -> BM25Encoder:
@@ -25,6 +27,7 @@ def build_retriever(
     indexes: PineconeIndexes,
     *,
     embedder: Embedder | None = None,
+    resilience: Resilience | None = None,
 ) -> HybridRetriever:
     if indexes.dense is None or indexes.sparse is None:
         raise ConfigurationError("Pinecone indexes are not open")
@@ -34,12 +37,28 @@ def build_retriever(
         if cfg.rerank_enabled
         else None
     )
+    dense: VectorIndex = indexes.dense
+    sparse: VectorIndex = indexes.sparse
+    embed: Embedder = embedder or build_embedder(settings)
+    rerank: Reranker | None = reranker
+    if resilience is not None:
+        dense, sparse, embed, rerank = guard_retrieval(
+            resilience,
+            dense=dense,
+            sparse=sparse,
+            embedder=embed,
+            reranker=rerank,
+            # An outer bound above the adapters' own per-attempt timeouts and retries.
+            index_timeout_s=settings.pinecone.timeout_s * 1.5,
+            embed_timeout_s=settings.embedding.timeout_s,
+            rerank_timeout_s=cfg.rerank_timeout_s * 1.5,
+        )
     return HybridRetriever(
-        dense=indexes.dense,
-        sparse=indexes.sparse,
-        embedder=embedder or build_embedder(settings),
+        dense=dense,
+        sparse=sparse,
+        embedder=embed,
         bm25=load_bm25(settings),
-        reranker=reranker,
+        reranker=rerank,
         settings=cfg,
     )
 

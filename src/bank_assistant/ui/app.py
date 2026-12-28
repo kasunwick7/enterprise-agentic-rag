@@ -242,6 +242,61 @@ if not ss.me:
 
 me: dict[str, Any] = ss.me
 
+
+def _drills_panel() -> None:
+    """Operators only: inject faults and watch the breakers (dev/test; ADR 010)."""
+    try:
+        status = client.resilience(ss.token)
+    except ApiError as exc:
+        st.caption(f":red[{_api_failed(exc)}]")
+        return
+    active = [f for f in status["faults"].split(",") if f]
+    with st.expander(
+        f"Resilience drills ({len(active)} active)" if active else "Resilience drills",
+        icon=":material/science:",
+        expanded=bool(active),
+    ):
+        for b in status["breakers"]:
+            if b["state"] != "closed" or b["total_failures"]:
+                icon = {
+                    "open": ":red[:material/power_off:]",
+                    "half_open": ":orange[:material/sync:]",
+                }
+                mark = icon.get(b["state"], ":green[:material/power:]")
+                st.caption(
+                    f"{mark} {render.safe(b['label'])}: {b['state'].replace('_', ' ')} · "
+                    f"{b['total_failures']} failures, {b['rejected']} skipped"
+                )
+        if not status["fault_injection_allowed"]:
+            st.caption("Fault injection is disabled in production.")
+            return
+        catalog: dict[str, str] = status["catalog"]
+        options = list(dict.fromkeys([*catalog, *active]))
+        picked = st.multiselect(
+            "Inject faults",
+            options,
+            default=active,
+            format_func=lambda f: f,
+            help="Each fault makes that dependency fail on purpose, through the real timeouts, "
+            "breakers and fallbacks.\n\n" + "\n".join(f"- `{k}`: {v}" for k, v in catalog.items()),
+        )
+        for fault in picked:
+            if fault in catalog:
+                st.caption(f"`{fault}`: {catalog[fault]}")
+        left, right = st.columns(2)
+        if left.button("Apply", icon=":material/bolt:", use_container_width=True):
+            try:
+                client.set_faults(ss.token, ",".join(picked))
+            except ApiError as exc:
+                st.error(_api_failed(exc))
+            else:
+                st.rerun()
+        if right.button("Reset", icon=":material/restart_alt:", use_container_width=True):
+            client.clear_faults(ss.token)
+            client.reset_breakers(ss.token)
+            st.rerun()
+
+
 # --- sidebar -----------------------------------------------------------------------------------
 
 with st.sidebar:
@@ -275,11 +330,15 @@ with st.sidebar:
             ss.threads.pop(ss.thread_id, None)
             _reset_conversation()
             st.rerun()
+    if "operate" in me["permissions"]:
+        _drills_panel()
     st.divider()
     health = client.health()
     status = health.get("status", "unknown")
     color = {"ok": "green", "degraded": "orange"}.get(status, "red")
     st.caption(f"Service: :{color}[{status}] · thread `{ss.thread_id}`")
+    for name, state in (health.get("circuits") or {}).items():
+        st.caption(f":orange[:material/power_off: {render.safe(name)}: {state.replace('_', ' ')}]")
     if st.button("Sign out", icon=":material/logout:", use_container_width=True):
         _sign_out()
 

@@ -35,6 +35,7 @@ from bank_assistant.guardrails.models import (
 from bank_assistant.guardrails.pii import mask_pii
 from bank_assistant.llm import ModelHandle
 from bank_assistant.logging_setup import get_logger
+from bank_assistant.resilience import deadline
 
 log = get_logger(__name__)
 INPUT_NODE, REFUSE_NODE, OUTPUT_NODE = "input_guard", "refuse", "output_guard"
@@ -281,7 +282,15 @@ class OutputGuard:
             issues.append(f"Removed {removed} link(s) or image(s).")
 
         grounded, unsupported = await self._grounding(state, text, render_sources(state, evidence))
-        if grounded is False and regenerations < self.settings.max_regenerations:
+        # A rewrite is a whole second answer: only if the turn still has time for one.
+        can_rewrite = deadline.has_time(self.graph_settings.answer_reserve_s / 2)
+        if (
+            grounded is False
+            and regenerations < self.settings.max_regenerations
+            and not can_rewrite
+        ):
+            emit(ActivityKind.RESILIENCE, OUTPUT_NODE, "No time left to rewrite the answer", "info")
+        if grounded is False and regenerations < self.settings.max_regenerations and can_rewrite:
             feedback = "; ".join(unsupported) or "claims not supported by the sources"
             emit(
                 ActivityKind.GUARD,
@@ -355,6 +364,14 @@ class OutputGuard:
         self, state: AgentState, text: str, sources: str
     ) -> tuple[bool | None, list[str]]:
         if self.grounding is None or state.get("intent") in ("greeting", "out_of_scope"):
+            return None, []
+        if not deadline.has_time(self.settings.timeout_s + 2.0):
+            emit(
+                ActivityKind.RESILIENCE,
+                OUTPUT_NODE,
+                "Grounding check skipped: the turn's time is nearly used",
+                "info",
+            )
             return None, []
         try:
             async with asyncio.timeout(self.settings.timeout_s):

@@ -34,6 +34,7 @@ from bank_assistant.graph.state import AgentError, AgentState, PlanStep, SearchT
 from bank_assistant.knowledge.models import Department, DocumentType
 from bank_assistant.llm import ModelHandle
 from bank_assistant.logging_setup import get_logger
+from bank_assistant.resilience import deadline
 from bank_assistant.retrieval.filters import FilterableAttribute, SearchFilters
 from bank_assistant.tools.executor import ToolExecutor
 from bank_assistant.tools.models import ToolSpec
@@ -196,7 +197,11 @@ class Supervisor:
                     f"Reusing {len(previous)} passages from the previous answer",
                     passages=len(previous),
                 )
-        elif not plan and self._needs_replan(state):
+        elif (
+            not plan
+            and self._needs_replan(state)
+            and deadline.has_time(self.settings.min_step_s * 2, self.settings.answer_reserve_s)
+        ):
             emit(ActivityKind.ROUTING, NODE, "Evidence is weak, re-planning", "started")
             decision, errors = await self._decide(state, ctx, feedback=self._feedback(state))
             # A re-plan is about weak *search* results: tool steps already ran and are not
@@ -208,6 +213,26 @@ class Supervisor:
         steps = state.get("step_count", 0)
         if plan and steps >= self.settings.max_steps:
             emit(ActivityKind.ROUTING, NODE, "Step budget reached, answering with what we have")
+            plan = []
+        if plan and not deadline.has_time(self.settings.min_step_s, self.settings.answer_reserve_s):
+            # Better a partial answer now than a complete one the turn timeout throws away.
+            skipped = len(plan)
+            emit(
+                ActivityKind.RESILIENCE,
+                NODE,
+                f"Time budget nearly used: skipping {skipped} step(s), answering now",
+                "failed",
+                skipped=skipped,
+            )
+            update["errors"] = [
+                *update.get("errors", []),
+                AgentError(
+                    node=NODE,
+                    code="turn_budget_exhausted",
+                    message=f"{skipped} planned step(s) skipped to answer in time",
+                    retryable=False,
+                ),
+            ]
             plan = []
         if plan:
             step, *rest = plan

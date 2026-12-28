@@ -109,6 +109,7 @@ class ActivityPanel:
     memory: list[str] = field(default_factory=list)
     validation: list[tuple[str, str]] = field(default_factory=list)  # (status, message)
     guards: list[tuple[str, str]] = field(default_factory=list)  # guardrail decisions
+    resilience: list[tuple[str, str]] = field(default_factory=list)  # breakers, faults, budget
     response: str = "waiting"
     tokens: int = 0
     errors: list[str] = field(default_factory=list)
@@ -164,6 +165,8 @@ class ActivityPanel:
             self.validation.append((str(status), message))
         elif kind == "guard":
             self.guards.append((str(status), message))
+        elif kind == "resilience":
+            self.resilience.append((str(status), message))
         elif kind == "response":
             self.response = message
         elif kind == "error":
@@ -239,4 +242,5 @@ class ActivityPanel:
         panel.validation = [(str(s), str(m)) for s, m in data.get("validation", [])]
         panel.research = [(str(s), str(m)) for s, m in data.get("research", [])]
         panel.guards = [(str(s), str(m)) for s, m in data.get("guards", [])]
+        panel.resilience = [(str(s), str(m)) for s, m in data.get("resilience", [])]
         return panel

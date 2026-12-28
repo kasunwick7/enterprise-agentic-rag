@@ -52,6 +52,32 @@ class ThreadMessages(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    status: Literal["ok", "degraded", "starting"]
+    status: Literal["ok", "degraded", "down", "starting"]
     version: str
     checks: dict[str, str] = Field(default_factory=dict)
+    circuits: dict[str, str] = Field(default_factory=dict)  # breakers not closed
+
+
+class BreakerOut(BaseModel):
+    name: str
+    label: str
+    state: Literal["closed", "open", "half_open"]
+    consecutive_failures: int
+    total_failures: int
+    rejected: int
+    retry_in_s: float
+    last_error: str | None = None
+
+
+class ResilienceStatus(BaseModel):
+    """Circuit breakers and fault injection (ADR 010), for operators."""
+
+    breakers: list[BreakerOut]
+    faults: str  # active faults, e.g. "retrieval.dense,mcp:timeout"
+    fault_hits: dict[str, int]
+    fault_injection_allowed: bool  # false in production
+    catalog: dict[str, str]  # drills a person can pick, with what each demonstrates
+
+
+class FaultsRequest(BaseModel):
+    faults: str = Field(max_length=500, examples=["retrieval.dense,mcp:timeout"])

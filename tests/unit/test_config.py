@@ -17,7 +17,13 @@ def test_default_slots_use_free_tier_models(settings: Settings) -> None:
 def test_chain_is_primary_then_fallbacks(settings: Settings) -> None:
     chain = settings.llm.chain_for(ModelSlot.SYNTHESIZER)
     assert [s.name for s in chain] == ["gemini-3.5-flash-lite", "gemma-4-31b-it"]
-    assert settings.llm.chain_for(ModelSlot.ROUTER) == [settings.llm.router]
+    # Planner and guard fail over to Gemma too; the worker (tool calling) has no backup,
+    # because Gemma's tool calls through the Gemini API are unreliable (ADR 003).
+    assert [s.name for s in settings.llm.chain_for(ModelSlot.ROUTER)] == [
+        "gemini-3.5-flash-lite",
+        "gemma-4-31b-it",
+    ]
+    assert settings.llm.chain_for(ModelSlot.WORKER) == [settings.llm.worker]
 
 
 def test_nested_env_var_switches_one_slot_provider(monkeypatch: pytest.MonkeyPatch) -> None:

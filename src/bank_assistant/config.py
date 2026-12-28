@@ -94,6 +94,16 @@ class LLMSettings(BaseModel):
     # Tried in order when the slot's primary model fails.
     fallbacks: dict[ModelSlot, list[ModelSpec]] = Field(
         default_factory=lambda: {
+            # Without a backup, every planner 503 ("high demand", common on the free tier)
+            # silently downgrades the turn to a plain search: no research, no tools.
+            ModelSlot.ROUTER: [
+                ModelSpec(
+                    model=_GEMMA,
+                    temperature=0.0,
+                    timeout_s=30.0,
+                    structured_output=StructuredOutputMethod.JSON_PROMPT,
+                )
+            ],
             ModelSlot.GUARD: [
                 ModelSpec(
                     model=_GEMMA,
@@ -112,7 +122,7 @@ class LLMSettings(BaseModel):
                     # structured output ourselves (prompt + parse + validate).
                     structured_output=StructuredOutputMethod.JSON_PROMPT,
                 )
-            ]
+            ],
         }
     )
 
@@ -204,6 +214,36 @@ class GraphSettings(BaseModel):
     tools_timeout_s: float = Field(default=120.0, gt=0)  # one tool-agent step, all its calls
     max_research_evidence: int = Field(default=24, gt=0, le=40)  # sections cited by research
     response_timeout_s: float = Field(default=180.0, gt=0)
+    # The turn's time budget (resilience/deadline.py): steps before the answer may only use the
+    # time left minus this reserve, and the supervisor stops dispatching below min_step_s.
+    answer_reserve_s: float = Field(default=60.0, ge=0)
+    min_step_s: float = Field(default=10.0, ge=0)
+
+    @model_validator(mode="after")
+    def _reserve_fits_the_turn(self) -> Self:
+        if self.answer_reserve_s >= self.turn_timeout_s * 0.8:
+            raise ValueError("graph.answer_reserve_s must be under 80% of graph.turn_timeout_s")
+        return self
+
+
+class ResilienceSettings(BaseModel):
+    """Circuit breakers and fault injection (ADR 010)."""
+
+    breakers_enabled: bool = True
+    failure_threshold: int = Field(default=3, ge=1, le=20)  # transient failures in a row
+    recovery_s: float = Field(default=30.0, gt=0)  # pause before one trial call
+    # Faults active at start-up, e.g. "retrieval.dense,mcp:timeout" (resilience/faults.py).
+    # Dev and test only; an admin can also change them at run time in those environments.
+    faults: str = ""
+    slow_fault_s: float = Field(default=3.0, gt=0)
+
+    @field_validator("faults")
+    @classmethod
+    def _valid_faults(cls, value: str) -> str:
+        from bank_assistant.resilience.faults import parse_faults
+
+        parse_faults(value)
+        return value
 
 
 class ResearchSettings(BaseModel):
@@ -470,6 +510,7 @@ class Settings(BaseSettings):
     tools: ToolSettings = ToolSettings()
     research: ResearchSettings = ResearchSettings()
     guardrails: GuardrailSettings = GuardrailSettings()
+    resilience: ResilienceSettings = ResilienceSettings()
     redis: RedisSettings = RedisSettings()
     rate_limit: RateLimitSettings = RateLimitSettings()
     api: ApiSettings = ApiSettings()
@@ -505,6 +546,16 @@ class Settings(BaseSettings):
         if self.environment is Environment.PROD and self.tools.sandbox.mode == "local":
             raise ValueError("TOOLS__SANDBOX__MODE=local runs code without isolation: dev only")
         return self
+
+    @model_validator(mode="after")
+    def _no_fault_injection_in_prod(self) -> Self:
+        if self.environment is Environment.PROD and self.resilience.faults:
+            raise ValueError("RESILIENCE__FAULTS injects failures on purpose: dev/test only")
+        return self
+
+    @property
+    def fault_injection_allowed(self) -> bool:
+        return self.environment is not Environment.PROD
 
     @model_validator(mode="after")
     def _backends_need_urls(self) -> Self:

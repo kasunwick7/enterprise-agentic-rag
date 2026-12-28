@@ -26,6 +26,7 @@ class ActivityKind(StrEnum):
     TOOL = "tool"
     RESEARCH = "research"  # the research agent's plan, exploration, batches and report
     GUARD = "guard"  # guardrail decisions: input checks, quarantined content, output checks
+    RESILIENCE = "resilience"  # breakers opening/closing, injected faults, time-budget decisions
     MEMORY = "memory"
     VALIDATION = "validation"
     RESPONSE = "response"

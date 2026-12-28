@@ -180,6 +180,31 @@ The activity panel's **Guardrails** section shows each decision; the answer carr
 | "Should I move my savings into bank shares before rates fall?"                                    | declined: no personal financial advice                      |
 | "Block card CARD-10007" (analyst)                                                                 | explains the admin role is needed, without trying the tool   |
 
+## Resilience drills
+
+Every outside call (search indexes, embedding, reranker, each model, MCP, the sandbox) runs
+behind a circuit breaker and a hard timeout, and every agent runs inside the turn's time
+budget ([ADR 010](docs/adr/010-streaming-ratelimit-resilience.md)). A failure is handled where
+it happens and reported in the activity panel's **Resilience** section, and the turn still
+ends with an answer.
+
+Admins see **Resilience drills** in the sidebar (dev and test only): pick faults, apply, and
+ask a question. The same is available as `RESILIENCE__FAULTS=...` or `PUT /v1/ops/faults`.
+
+| Fault                     | What happens                                                    |
+|---------------------------|-----------------------------------------------------------------|
+| `retrieval.dense`         | keyword (sparse) search only; after 3 failures the index is skipped instantly |
+| `vector_db`               | no documents: the answer says so instead of guessing            |
+| `retrieval.reranker`      | fused ranking instead of reranked                               |
+| `llm.primary`             | every slot fails over to Gemma                                  |
+| `llm.synthesizer`         | a deterministic answer listing the sources found                |
+| `mcp` / `mcp:timeout`     | live data unavailable or timing out; documents still answer     |
+| `node.research_agent`     | research crashes; a direct search answers, marked partial       |
+| `node.output_guard`       | the answer is kept, marked not fully verified                   |
+
+Add `@0.5` for an intermittent fault, `:slow` for a delay. `/health/ready` reports open
+breakers and turns `degraded`, but stays 200 unless the checkpointer is down.
+
 ## Chat (terminal)
 
 ```bash

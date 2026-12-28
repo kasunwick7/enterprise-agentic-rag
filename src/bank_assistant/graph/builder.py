@@ -27,6 +27,8 @@ whether the user gets one:
     input_guard crashes       → refuse: an unchecked message is not answered (fail closed)
     response_agent crashes    → deterministic fallback answer listing the sources found
     output_guard crashes      → the draft is kept, marked unverified
+    time budget used up       → steps before the answer are skipped or stopped (TurnBudgetError)
+                                and handled like a failure of that step, so the answer still runs
     summarize_memory crashes  → turn ends normally; summarisation retries next turn
 """
 
@@ -64,6 +66,7 @@ from bank_assistant.llm import LLMFactory
 from bank_assistant.logging_setup import get_logger
 from bank_assistant.research.agent import ResearchAgent
 from bank_assistant.resilience import is_transient
+from bank_assistant.resilience.guard import Resilience, resilient_node
 from bank_assistant.tools.executor import ToolExecutor
 
 log = get_logger(__name__)
@@ -78,6 +81,7 @@ class GraphDeps:
     retriever: Retriever
     tools: ToolExecutor | None = None
     documents: DocumentStore | None = None  # parsed corpus, for the research agent
+    resilience: Resilience | None = None  # breakers and faults (ADR 010)
 
 
 def _retry_transient(exc: Exception) -> bool:
@@ -165,11 +169,23 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
     def summary_failed(state: AgentState, error: NodeError) -> Command[str]:
         return Command(goto=END, update=_failed("summarize_memory", error))
 
+    # Every node runs inside the turn's time budget and can be failed on purpose in dev/test
+    # (resilience/guard.py). Work before the answer (search, research, tools) keeps the
+    # answer's reserve back. Three kinds of node are never capped by it: the input guard (a
+    # starved security check would fail closed and refuse everything), the supervisor (it
+    # decides *to* answer when time runs short, so it must always run), and the answer and its
+    # checks (they use whatever is left; the deadline already sits before the hard timeout).
+    faults = deps.resilience.faults if deps.resilience and s.fault_injection_allowed else None
+    before_answer = g.answer_reserve_s
+
+    def node(name: str, fn: Any, reserve_s: float | None) -> Any:
+        return resilient_node(name, fn, faults=faults, reserve_s=reserve_s)
+
     builder = StateGraph(AgentState, context_schema=AgentContext)
     builder.add_node("begin_turn", begin_turn)
     builder.add_node(
         "supervisor",
-        supervisor,
+        node("supervisor", supervisor, None),
         destinations=("retrieval_agent", "response_agent")
         + (("research_agent",) if researching else ())
         + (("tool_agent",) if deps.tools is not None else ()),
@@ -179,7 +195,7 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
     )
     builder.add_node(
         "retrieval_agent",
-        retrieval,
+        node("retrieval_agent", retrieval, before_answer),
         retry_policy=_RETRY,
         timeout=g.retrieval_timeout_s,
         error_handler=retrieval_failed,
@@ -190,12 +206,16 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
         # error would double the cost. Its own nodes degrade instead (research/graph.py).
         builder.add_node(
             "research_agent",
-            ResearchAgent(
-                deps.llm.for_slot(ModelSlot.WORKER),
-                deps.documents,
-                deps.retriever,
-                s.research,
-                s.bank_name,
+            node(
+                "research_agent",
+                ResearchAgent(
+                    deps.llm.for_slot(ModelSlot.WORKER),
+                    deps.documents,
+                    deps.retriever,
+                    s.research,
+                    s.bank_name,
+                ),
+                before_answer,
             ),
             timeout=s.research.timeout_s,
             error_handler=research_failed,
@@ -206,25 +226,37 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
         # Read-only MCP calls are cheap to repeat, but the step as a whole is not idempotent.
         builder.add_node(
             "tool_agent",
-            ToolAgent(deps.llm.for_slot(ModelSlot.WORKER), deps.tools, s.tools, s.bank_name),
+            node(
+                "tool_agent",
+                ToolAgent(deps.llm.for_slot(ModelSlot.WORKER), deps.tools, s.tools, s.bank_name),
+                before_answer,
+            ),
             destinations=("supervisor", APPROVAL_NODE),
             timeout=g.tools_timeout_s,
             error_handler=tools_failed,
         )
         # No timeout: the node waits for a person (the pause itself takes no time in the run;
         # the timeout would only cover the approved call, which the MCP client bounds).
-        builder.add_node(APPROVAL_NODE, ApprovalNode(deps.tools), error_handler=approval_failed)
+        builder.add_node(
+            APPROVAL_NODE,
+            node(APPROVAL_NODE, ApprovalNode(deps.tools), None),
+            error_handler=approval_failed,
+        )
         builder.add_edge(APPROVAL_NODE, "supervisor")
     # No node-level retry for the response: tokens may already have streamed to the user, and
     # a retry would stream a second answer after the first. Model fallbacks handle provider
     # failures inside the call instead.
     builder.add_node(
         "response_agent",
-        response,
+        node("response_agent", response, 0.0),
         timeout=g.response_timeout_s,
         error_handler=response_failed,
     )
-    builder.add_node("summarize_memory", summarizer, error_handler=summary_failed)
+    builder.add_node(
+        "summarize_memory",
+        node("summarize_memory", summarizer, 0.0),
+        error_handler=summary_failed,
+    )
 
     builder.add_edge(START, "begin_turn")
     builder.add_edge("retrieval_agent", "supervisor")
@@ -232,7 +264,7 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
         guard_model = deps.llm.for_slot(ModelSlot.GUARD)
         builder.add_node(
             INPUT_NODE,
-            InputGuard(guard_model, s.guardrails, s.bank_name),
+            node(INPUT_NODE, InputGuard(guard_model, s.guardrails, s.bank_name), None),
             destinations=("supervisor", REFUSE_NODE),
             error_handler=input_guard_failed,
         )
@@ -240,7 +272,11 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
         # No timeout here: the grounding call has its own, and a timeout would drop the answer.
         builder.add_node(
             OUTPUT_NODE,
-            OutputGuard(guard_model, s.guardrails, g, s.bank_name, after_response),
+            node(
+                OUTPUT_NODE,
+                OutputGuard(guard_model, s.guardrails, g, s.bank_name, after_response),
+                0.0,
+            ),
             destinations=("response_agent", "summarize_memory", END),
             error_handler=output_guard_failed,
         )

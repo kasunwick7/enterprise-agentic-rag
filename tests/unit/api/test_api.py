@@ -77,10 +77,18 @@ async def test_health_endpoints(settings: Settings) -> None:
         ready = await client.get("/health/ready")
         assert ready.status_code == 200
         assert ready.json()["checks"] == {"checkpointer": "ok", "identity_provider": "ok"}
+        # A search index down degrades answers but does not stop them: still ready (200),
+        # so the orchestrator does not pull every replica for a shared outage.
         h.service.health_checks["vector_store"] = down
         degraded = await client.get("/health/ready")
-        assert degraded.status_code == 503
+        assert degraded.status_code == 200
+        assert degraded.json()["status"] == "degraded"
         assert degraded.json()["checks"]["vector_store"] == "error: ConnectionError"
+        # Without conversation state no turn can work: not ready.
+        h.service.health_checks["checkpointer"] = down
+        not_ready = await client.get("/health/ready")
+        assert not_ready.status_code == 503
+        assert not_ready.json()["status"] == "down"
 
 
 @pytest.mark.parametrize(
@@ -299,3 +307,91 @@ async def test_approval_flow_over_http(settings: Settings, tmp_path: Path) -> No
         thread = (await client.get("/v1/threads/c-1/messages", headers=ADMIN)).json()
         assert thread["pending_action"] is None
         assert thread["messages"][-1]["sources"][0]["marker"] == "T1"
+
+
+# --- operations (ADR 010) ------------------------------------------------------------------------
+
+ADMIN = {"Authorization": "Bearer dev-token-aisha"}
+
+
+def drill_harness(settings: Settings) -> Harness:
+    from bank_assistant.resilience.breaker import BreakerBoard
+    from bank_assistant.resilience.faults import FaultInjector
+    from bank_assistant.resilience.guard import Resilience
+
+    r = Resilience(BreakerBoard(failure_threshold=1, recovery_s=60), FaultInjector())
+    return make_harness(
+        settings,
+        resilience=r,
+        router=[plan("knowledge", "salary day")],
+        synthesizer=["Pool exhaustion [1]."],
+        retriever=FakeRetriever(default=[ev("INC-2026-0004")]),
+    )
+
+
+async def test_only_operators_see_or_change_the_drills(settings: Settings) -> None:
+    async with api_client(settings, drill_harness(settings)) as client:
+        for headers in (VIEWER, ANALYST):
+            assert (await client.get("/v1/ops/resilience", headers=headers)).status_code == 403
+            denied = await client.put("/v1/ops/faults", json={"faults": "mcp"}, headers=headers)
+            assert denied.status_code == 403
+        status = (await client.get("/v1/ops/resilience", headers=ADMIN)).json()
+        assert status["fault_injection_allowed"] is True
+        assert status["faults"] == ""
+        assert "retrieval.dense" in status["catalog"]
+
+
+async def test_an_operator_runs_a_drill_and_health_shows_it(settings: Settings) -> None:
+    h = drill_harness(settings)
+    async with api_client(settings, h) as client:
+        bad = await client.put("/v1/ops/faults", json={"faults": "pinecon"}, headers=ADMIN)
+        assert bad.status_code == 422
+        assert "unknown fault target" in bad.json()["detail"]
+
+        ok = await client.put("/v1/ops/faults", json={"faults": "llm.router"}, headers=ADMIN)
+        assert ok.json()["faults"] == "llm.router"
+        payload = {"message": "Why did transfers fail on salary day?", "thread_id": "t1"}
+        await client.post("/v1/chat", json=payload, headers=VIEWER)
+
+        status = (await client.get("/v1/ops/resilience", headers=ADMIN)).json()
+        assert status["fault_hits"] == {"llm.router": 1}
+        [router] = [b for b in status["breakers"] if b["name"] == "llm.router.primary"]
+        assert router["state"] == "open"
+        ready = await client.get("/health/ready")
+        assert ready.status_code == 200  # degraded, still serving
+        assert ready.json()["status"] == "degraded"
+        assert ready.json()["circuits"] == {"llm.router.primary": "open"}
+
+        await client.delete("/v1/ops/faults", headers=ADMIN)
+        reset = (await client.post("/v1/ops/breakers/reset", headers=ADMIN)).json()
+        assert reset["faults"] == ""
+        assert all(b["state"] == "closed" for b in reset["breakers"])
+        assert (await client.get("/health/ready")).json()["status"] == "ok"
+
+
+async def test_fault_injection_is_refused_in_production(settings: Settings) -> None:
+    from bank_assistant.resilience.faults import FaultInjector
+
+    h = drill_harness(settings)
+    h.service.resilience.faults = FaultInjector(enabled=False)  # what prod builds
+    async with api_client(settings, h) as client:
+        refused = await client.put("/v1/ops/faults", json={"faults": "mcp"}, headers=ADMIN)
+        assert refused.status_code == 403
+        status = (await client.get("/v1/ops/resilience", headers=ADMIN)).json()
+        assert status["fault_injection_allowed"] is False
+        assert status["catalog"] == {}
+
+
+def test_prod_settings_reject_faults() -> None:
+    from pydantic import ValidationError
+
+    from bank_assistant.config import Environment, ResilienceSettings
+
+    with pytest.raises(ValidationError, match="dev/test only"):
+        Settings(
+            environment=Environment.PROD,
+            resilience=ResilienceSettings(faults="mcp"),
+            auth={"provider": "keycloak"},  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValidationError, match="unknown fault target"):
+        ResilienceSettings(faults="nope")

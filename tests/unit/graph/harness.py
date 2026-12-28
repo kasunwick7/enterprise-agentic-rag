@@ -15,6 +15,7 @@ from bank_assistant.config import (
     GuardrailSettings,
     LLMSettings,
     MemorySettings,
+    ModelSlot,
     ModelSpec,
     ResearchSettings,
     Settings,
@@ -26,6 +27,7 @@ from bank_assistant.graph.service import ChatEvent, ChatService, FinalEvent, Tok
 from bank_assistant.knowledge.document_store import DocumentStore
 from bank_assistant.knowledge.models import AccessLevel
 from bank_assistant.llm import LLMFactory
+from bank_assistant.resilience.guard import Resilience
 from bank_assistant.retrieval.filters import SearchFilters
 from bank_assistant.retrieval.hybrid import Evidence, RetrievalDiagnostics, RetrievalResult, Scores
 from bank_assistant.tools.executor import ToolExecutor
@@ -105,8 +107,9 @@ class Harness:
     router: ScriptedChatModel
     synthesizer: ScriptedChatModel
     worker: ScriptedChatModel
-    retriever: FakeRetriever
+    retriever: Any
     guard: ScriptedChatModel
+    models: dict[str, ScriptedChatModel] = field(default_factory=dict)
 
     async def turn(
         self, text: str, *, principal: Principal | None = None, thread: str = "t1"
@@ -147,7 +150,7 @@ def make_harness(
     router: list[str | Exception] | None = None,
     synthesizer: list[str | Exception] | None = None,
     worker: list[str | Exception] | None = None,
-    retriever: FakeRetriever | None = None,
+    retriever: Any = None,  # a FakeRetriever, or any Retriever (e.g. a real HybridRetriever)
     graph: GraphSettings | None = None,
     memory: MemorySettings | None = None,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
@@ -157,6 +160,8 @@ def make_harness(
     respond: Any = None,  # the worker's computed replies (see ScriptedChatModel.respond)
     guard: list[Any] | None = None,  # the guard model's replies (classifier, grounding)
     guardrails: GuardrailSettings | None = None,
+    resilience: Resilience | None = None,  # breakers and faults (ADR 010)
+    fallbacks: dict[ModelSlot, list[str | Exception]] | None = None,  # backup model replies
 ) -> Harness:
     settings = base.model_copy(
         update={
@@ -174,7 +179,15 @@ def make_harness(
                     structured_output=StructuredOutputMethod.JSON_PROMPT,
                 ),
                 synthesizer=ModelSpec(model="google_genai:synthesizer"),
-                fallbacks={},
+                fallbacks={
+                    slot: [
+                        ModelSpec(
+                            model=f"google_genai:{slot.value}-backup",
+                            structured_output=StructuredOutputMethod.JSON_PROMPT,
+                        )
+                    ]
+                    for slot in fallbacks or {}
+                },
             ),
             "graph": graph or GraphSettings(),
             "memory": memory or MemorySettings(checkpointer="memory"),
@@ -189,8 +202,12 @@ def make_harness(
         "guard": ScriptedChatModel(replies=list(guard or [])),
         "worker": ScriptedChatModel(replies=list(worker or []), respond=respond),
         "synthesizer": ScriptedChatModel(replies=list(synthesizer or [])),
+        **{
+            f"{slot.value}-backup": ScriptedChatModel(replies=list(replies))
+            for slot, replies in (fallbacks or {}).items()
+        },
     }
-    llm = LLMFactory(settings, builder=lambda spec, _s: models[spec.name])
+    llm = LLMFactory(settings, builder=lambda spec, _s: models[spec.name], resilience=resilience)
     fake_retriever = retriever or FakeRetriever()
     compiled = compile_graph(
         GraphDeps(
@@ -199,14 +216,16 @@ def make_harness(
             retriever=fake_retriever,
             tools=tools,
             documents=documents,
+            resilience=resilience,
         ),
         checkpointer or InMemorySaver(serde=checkpoint_serializer()),
     )
     return Harness(
-        service=ChatService(compiled, settings),
+        service=ChatService(compiled, settings, resilience=resilience),
         router=models["router"],
         synthesizer=models["synthesizer"],
         worker=models["worker"],
         retriever=fake_retriever,
         guard=models["guard"],
+        models=models,
     )
