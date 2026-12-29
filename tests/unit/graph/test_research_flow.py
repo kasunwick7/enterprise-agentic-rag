@@ -45,6 +45,7 @@ async def test_research_answers_with_citations_to_the_sections_it_read(settings:
     # The response prompt carries the research report with document numbers, not section ids.
     prompt = str(h.synthesizer.calls[0][-1].content)
     assert "<research_findings>" in prompt
+    assert "Scope: only documents this user may read" in prompt
     assert "Merged finding [1] [2] [3] [4] [5] [6] [7] [8]" in prompt
     assert "4 incidents" in prompt
 

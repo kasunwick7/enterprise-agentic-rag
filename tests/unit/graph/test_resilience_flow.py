@@ -196,8 +196,8 @@ async def test_a_slow_step_cannot_starve_the_answer(settings: Settings) -> None:
 
 
 async def test_no_time_left_skips_the_remaining_plan(settings: Settings) -> None:
-    # The deadline sits at 95 s; keeping 75 s for the answer leaves under 20 s for a step.
-    graph = GraphSettings(turn_timeout_s=100.0, answer_reserve_s=75.0, min_step_s=20.0)
+    # The deadline sits at 95 s; keeping 79 s for the answer leaves 16 s, less than a step needs.
+    graph = GraphSettings(turn_timeout_s=100.0, answer_reserve_s=79.0, min_step_s=20.0)
     h = knowledge_harness(settings, drills(), graph=graph)
     events = await h.turn("Why did transfers fail on salary day?")
     result = final(events)

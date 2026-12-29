@@ -24,7 +24,10 @@ from bank_assistant.research.graph import (
     reset_budget,
     start_budget,
 )
+from bank_assistant.research.interpreter import run_program
 from bank_assistant.research.models import ResearchReport, Section
+from bank_assistant.research.prompts import plan_system
+from bank_assistant.research.workspace import Workspace
 from tests.fakes import ScriptedChatModel
 from tests.unit.graph.harness import user
 from tests.unit.research.support import ResearchBrain, corpus
@@ -251,3 +254,23 @@ async def test_failed_batches_still_hand_the_sections_to_the_answer(settings: Se
     assert len(report.sections) == 8
     assert any("could not be analysed" in d for d in report.degraded)
     assert any("selected sections were used directly" in d for d in report.degraded)
+
+
+async def test_the_example_program_in_the_planner_prompt_runs(settings: Settings) -> None:
+    """Models copy the example, so it must work as written, and it must read the reviews as
+    well as the reports: counting reports alone once missed a recurring cause."""
+    system = plan_system(bank="B", today="T", max_search=4, max_sections=40, overview="")
+    example = system.split('incidents in 2025?":\n')[1].split("\n\nReturn JSON")[0]
+    asked: list[str] = []
+
+    def search(query: str, k: int) -> list[tuple[str, str, float]]:
+        asked.append(query)
+        return [("POL-PAY-001", "Purpose", 0.9)]
+
+    workspace = Workspace(corpus(), clearance=AccessLevel.INTERNAL, max_sections=40, search=search)
+    result = await run_program(example, workspace.api(), timeout_s=5.0)
+
+    assert result.error is None
+    assert len(asked) == 1
+    collected = {s.doc_id for s in workspace.sections()}
+    assert {"INC-2025-0012", "POL-PAY-001"} <= collected

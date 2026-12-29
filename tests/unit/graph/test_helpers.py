@@ -89,6 +89,13 @@ def test_documents_are_escaped_so_they_cannot_break_out_of_the_data_block() -> N
     assert "<img" not in rendered
 
 
+def test_the_document_date_is_labelled_as_publication_not_as_the_event() -> None:
+    # A report appears days after its incident; a bare "date" was quoted as the incident's date.
+    rendered = render_documents([ev("INC-2026-0004")])
+    assert ' published="2026-' in rendered
+    assert " date=" not in rendered
+
+
 def test_merge_evidence_dedupes_and_keeps_the_best_copy() -> None:
     merged = merge_evidence([ev("A", 0.2), ev("B", 0.5)], [ev("A", 0.9), ev("C", None)])
     assert [(e.doc_id, e.scores.rerank) for e in merged] == [("A", 0.9), ("B", 0.5), ("C", None)]

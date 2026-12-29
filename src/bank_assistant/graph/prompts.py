@@ -22,7 +22,7 @@ from bank_assistant.retrieval.hybrid import Evidence
 from bank_assistant.tools.models import ToolResult, ToolSpec
 from bank_assistant.tools.policy import MCP_TOOL_RULES, PYTHON_RULE, PYTHON_TOOL
 
-PROMPT_VERSION = "2026-12-30.1"
+PROMPT_VERSION = "2026-12-30.2"
 ASSISTANT_NAME = "Helix Assist"
 
 # A canary: a random marker in every system prompt that a model has no reason to repeat. If it
@@ -65,7 +65,8 @@ Filters are optional. Use one only when the user clearly limits the scope:
 - departments: {departments}
 - document_types: {document_types}
 - date_from, date_to: YYYY-MM-DD, for time ranges such as "last year" or "since March", \
-computed from today. Dates are document creation dates (the incident date for incidents).
+computed from today. Dates are publication dates; an incident report appears a few days \
+after its incident.
 - root_cause_category: {root_causes}
 - service: {services}
 - severity: SEV1, SEV2, SEV3
@@ -279,7 +280,13 @@ def render_research(report: ResearchReport | None, numbers: dict[str, int]) -> s
     cites the same [n] as everything else."""
     if report is None:
         return ""
-    lines = ["<research_findings>"]
+    # Said by code, not left to the model: the research ran inside this user's permissions, so
+    # "all incidents" or "the only cause" would claim more than anyone checked.
+    lines = [
+        "<research_findings>",
+        "Scope: only documents this user may read. Say so when the answer counts or generalises "
+        '(for example "in the incident reports you can access"); never claim "all" or "the only".',
+    ]
     if report.summary:
         lines.append(f"Summary: {escape(report.summary, quote=False)}")
     if report.notes:
@@ -367,7 +374,8 @@ def render_documents(evidence: Sequence[Evidence]) -> str:
     for n, e in enumerate(evidence, start=1):
         attrs = (
             f'n="{n}" id="{escape(e.doc_id)}" title="{escape(e.title)}" '
-            f'section="{escape(e.section)}" type="{e.document_type}" date="{e.created_date}"'
+            f'section="{escape(e.section)}" type="{e.document_type}" '
+            f'published="{e.created_date}"'
         )
         blocks.append(f"<document {attrs}>\n{escape(_body(e.text), quote=False)}\n</document>")
     return "\n".join(blocks)

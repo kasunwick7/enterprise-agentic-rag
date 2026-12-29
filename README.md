@@ -275,7 +275,8 @@ correctness against a reference answer. A security failure or a regression again
 `evals/baseline.json` blocks (exit code 1); answers made during an outage are *inconclusive*, not
 wrong. Tool cases are skipped unless `bank-mcp` is running.
 
-Last full run (30 December 2026, prompt `2026-12-29.2`, Gemini 3.5 Flash Lite, judge Gemma 4 31B):
+Last accepted run, the current baseline (30 December 2026, prompt `2026-12-29.2`, Gemini 3.5 Flash
+Lite, judge Gemma 4 31B):
 
 | Measure | Result |
 |---|---|
@@ -285,8 +286,14 @@ Last full run (30 December 2026, prompt `2026-12-29.2`, Gemini 3.5 Flash Lite, j
 | Judged correct | 15 of 15 (17 have a reference answer; the judge was too busy for 2) |
 | Time per question | median 20 s, slowest 76 s (free-tier models) |
 
-Read this as "nothing we know about is broken", not as "always right": the suite is small, one run
-per case, and the prompts were improved while looking at some of these questions.
+**A later run was blocked by the gate** (prompt `2026-12-30.1`, 25 cases): 20 passed, 1 failed, 1 was
+flaky and 3 were inconclusive because the free tier's 500 requests a day ran out. The failure was
+real: asked which root causes keep coming back, the assistant called connection pools "the only" one
+and did not use the review note that names certificates as the largest repeat risk.
+Prompt `2026-12-30.2` addresses that but **has not been through a full run yet**.
+
+These numbers do not mean "always right": the suite is small, one run per case, answers vary between
+runs, and the prompts were improved while looking at some of these questions.
 
 ## Tracing
 
