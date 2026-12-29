@@ -177,6 +177,14 @@ class ToolTimeoutError(ToolError):
     default_user_message = "A tool took too long to respond."
 
 
+class SandboxUnavailableError(ToolError):
+    """The sandbox itself is down or busy; the code never ran. Counts for its breaker."""
+
+    code = "sandbox_unavailable"
+    http_status = 503
+    retryable = True
+
+
 class ToolInputError(ToolError):
     """The agent called a tool with invalid parameters."""
 

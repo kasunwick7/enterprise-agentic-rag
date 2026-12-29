@@ -31,7 +31,7 @@ from bank_assistant.retrieval.embeddings import build_embedder
 from bank_assistant.retrieval.factory import build_retriever, open_indexes
 from bank_assistant.tools.executor import ToolExecutor
 from bank_assistant.tools.mcp_client import McpToolSource
-from bank_assistant.tools.sandbox import DockerSandbox, build_sandbox, guard_sandbox
+from bank_assistant.tools.sandbox import DockerSandbox, ServiceSandbox, build_sandbox, guard_sandbox
 
 log = get_logger(__name__)
 
@@ -69,7 +69,7 @@ def build_tools(
         )
         checks["mcp_server"] = mcp.ping
     sandbox = build_sandbox(t.sandbox)
-    if isinstance(sandbox, DockerSandbox):
+    if isinstance(sandbox, (DockerSandbox, ServiceSandbox)):
         checks["sandbox"] = sandbox.ping
     if sandbox is not None and resilience is not None:
         sandbox = guard_sandbox(sandbox, resilience, t.sandbox.timeout_s)

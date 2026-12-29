@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import shutil
+from collections.abc import Callable
+from typing import Any
 
+import httpx
 import pytest
 
 from bank_assistant.config import SandboxSettings
-from bank_assistant.errors import ToolInputError, ToolTimeoutError
-from bank_assistant.tools.sandbox import DockerSandbox, LocalSandbox, check_code
+from bank_assistant.errors import SandboxUnavailableError, ToolInputError, ToolTimeoutError
+from bank_assistant.resilience.retry import is_transient
+from bank_assistant.tools.sandbox import DockerSandbox, LocalSandbox, ServiceSandbox, check_code
 
 DATA = {
     "T1": {
@@ -120,7 +125,7 @@ def test_docker_isolation_flags() -> None:
         "--rm",
     ):
         assert flag in joined, flag
-    assert argv[-1] == "helix-sandbox:1"
+    assert argv[-1] == "helix-sandbox:2"
 
 
 @pytest.mark.integration
@@ -137,3 +142,51 @@ async def test_docker_sandbox_runs_pandas() -> None:
     )
     assert result.ok, result.error
     assert result.stdout.strip() == "2026-01-29"
+
+
+# --- the sandbox as a service (Compose) ----------------------------------------------------------
+
+
+def service(handler: Callable[[httpx.Request], httpx.Response]) -> ServiceSandbox:
+    return ServiceSandbox(
+        SandboxSettings(mode="service", max_output_chars=200), httpx.MockTransport(handler)
+    )
+
+
+async def test_service_sends_checked_code_and_returns_the_result() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True, "stdout": "x" * 500})
+
+    result = await service(handler).run("print(1)", DATA)
+    assert result.ok
+    assert result.stdout.endswith("(output truncated)")
+    assert seen == [{"code": "print(1)", "data": DATA, "timeout_s": 20.0}]
+
+
+async def test_service_never_receives_code_that_fails_the_checks() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("unsafe code left the API")
+
+    with pytest.raises(ToolInputError):
+        await service(handler).run("import os", {})
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [(504, ToolTimeoutError), (503, SandboxUnavailableError), (500, SandboxUnavailableError)],
+)
+async def test_service_failures_become_our_errors(status: int, error: type[Exception]) -> None:
+    with pytest.raises(error):
+        await service(lambda _: httpx.Response(status, json={})).run("print(1)", {})
+
+
+async def test_an_unreachable_service_is_a_transient_failure() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no socket")
+
+    with pytest.raises(SandboxUnavailableError) as caught:
+        await service(handler).ping()
+    assert is_transient(caught.value)  # so the breaker counts it

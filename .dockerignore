@@ -1,0 +1,14 @@
+# Allow-list: everything stays out of the build context unless named here, so a new secret or
+# data file can never end up in an image by accident.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src
+!data
+data/*
+!data/corpus
+!.streamlit
+.streamlit/*
+!.streamlit/config.toml
+**/__pycache__

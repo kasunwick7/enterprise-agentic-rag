@@ -1,17 +1,45 @@
-# Local infrastructure for Helix Assist (ADR 011).
+# The Helix Assist stack (ADR 011 for the services, ADR 014 for the application containers).
 #
-#   uv run bank-dev-setup                        # once: generates infra/.env (local secrets)
-#   docker compose -f infra/compose.yaml up -d   # Postgres, Redis, Keycloak
-#   docker compose -f infra/compose.yaml down    # stop (add -v to also wipe the data)
+#   uv run bank-dev-setup                                                   # once: local secrets
+#   docker compose -f infra/compose.yaml --profile app up -d --build --wait # everything
+#   docker compose -f infra/compose.yaml up -d --wait                       # only Postgres, Redis,
+#                                                                           # Keycloak: run the app
+#                                                                           # on the host with uv
+#   docker compose -f infra/compose.yaml --profile app down                 # stop (-v wipes data)
 #
-# Compose reads infra/.env (next to this file) for the ${...} values below. Every port is
-# bound to 127.0.0.1 only: nothing here is reachable from the network.
+# Compose reads infra/.env (next to this file) for the ${...} values below; the API and the
+# ingestion job also read the repository's .env (LLM, Pinecone and LangSmith keys). Every port
+# is bound to 127.0.0.1 only: nothing here is reachable from the network.
+#
+# Who can talk to whom:
+#
+#   browser ──▶ ui ──▶ api ──▶ postgres, redis        (data)
+#      │         │      ├────▶ mcp                    (tools, no internet)
+#      └──▶ keycloak ◀──┘ └──▶ sandbox                (a Unix socket; no network at all)
 name: helix
 
+# What every container of ours has in common: no root, no capabilities, nothing writable.
+x-app: &app
+  image: helix-assist:1
+  build:
+    context: ..
+    dockerfile: infra/app/Dockerfile
+  profiles: [app]
+  init: true
+  read_only: true
+  tmpfs: ["/tmp:size=64m,mode=1777"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging: &logging
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
 services:
+  # ---------------------------------------------------------------- infrastructure
   postgres:
-    # Postgres with the pgvector extension: conversation checkpoints now, long-term memory
-    # embeddings later (Phase 10), and Keycloak's own database.
+    # Postgres with the pgvector extension: conversation checkpoints, long-term memory and
+    # feedback, and Keycloak's own database.
     image: pgvector/pgvector:pg18
     environment:
       POSTGRES_USER: helix
@@ -19,6 +47,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run `uv run bank-dev-setup` first}
       KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?run `uv run bank-dev-setup` first}
     ports: ["127.0.0.1:5432:5432"]
+    networks: [data]
     volumes:
       - pgdata:/var/lib/postgresql
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
@@ -28,6 +57,7 @@ services:
       timeout: 3s
       retries: 20
     restart: unless-stopped
+    logging: *logging
 
   redis:
     # Token buckets for rate limiting and per-conversation turn locks, shared by every API
@@ -44,12 +74,14 @@ services:
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD}
     ports: ["127.0.0.1:6379:6379"]
+    networks: [data]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 20
     restart: unless-stopped
+    logging: *logging
 
   keycloak:
     # Identity provider: users, roles (viewer/analyst/admin) and OIDC login for the UI.
@@ -72,6 +104,7 @@ services:
       HELIX_UI_CLIENT_SECRET: ${HELIX_UI_CLIENT_SECRET:?run `uv run bank-dev-setup` first}
       HELIX_DEMO_PASSWORD: ${HELIX_DEMO_PASSWORD:?run `uv run bank-dev-setup` first}
     ports: ["127.0.0.1:8080:8080"]
+    networks: [data, front]
     volumes:
       - ./keycloak/helix-realm.json:/opt/keycloak/data/import/helix-realm.json:ro
     depends_on:
@@ -90,6 +123,151 @@ services:
       retries: 30
       start_period: 20s
     restart: unless-stopped
+    logging: *logging
+
+  # ---------------------------------------------------------------- application (--profile app)
+  ingest:
+    # Runs once per start, then exits. The first time it embeds the corpus into Pinecone and
+    # fills the `knowledge` volume; after that it sees nothing changed and calls no API.
+    <<: *app
+    command: ["bank-ingest", "--if-changed"]
+    env_file: [../.env]
+    environment:
+      LOG_JSON: "true"
+    networks: [front]
+    volumes:
+      - knowledge:/app/data/processed
+    restart: "no"
+
+  mcp:
+    # The enterprise MCP server. Its network has no route out, and the only secret it holds is
+    # the one that verifies who is calling.
+    <<: *app
+    command: ["bank-mcp"]
+    environment:
+      LOG_JSON: "true"
+      TOOLS__MCP__HOST: 0.0.0.0
+      TOOLS__MCP__ACTOR_SECRET: ${TOOLS__MCP__ACTOR_SECRET:?run `uv run bank-dev-setup` first}
+    networks: [tools]
+    volumes:
+      - enterprise:/app/data/state
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8100/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  sandbox:
+    # Runs LLM-written analysis code (sandbox/server.py). No network of any kind: the API
+    # reaches it through a socket file. Root only inside, with just the rights to switch each
+    # run to its own unprivileged user and to kill it; the group lets the API use the socket.
+    image: helix-sandbox:2
+    build: ./sandbox
+    profiles: [app]
+    user: "0:10001"
+    entrypoint: ["python", "-I", "-u", "/sandbox/server.py"]
+    init: true
+    network_mode: none
+    ipc: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 768m
+    memswap_limit: 768m
+    cpus: 1.0
+    pids_limit: 96
+    volumes:
+      - sandbox-socket:/run/sandbox
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import socket as s; c=s.socket(s.AF_UNIX); c.settimeout(3); c.connect('/run/sandbox/sandbox.sock'); c.sendall(b'GET /health HTTP/1.0\\r\\n\\r\\n'); assert b'200' in c.makefile('rb').read()"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+    logging: *logging
+
+  api:
+    <<: *app
+    command: ["bank-api"]
+    env_file: [../.env]
+    environment:
+      LOG_JSON: "true"
+      API__HOST: 0.0.0.0
+      AUTH__PROVIDER: keycloak
+      # Tokens name localhost:8080 as their issuer; the signing keys are fetched directly.
+      AUTH__KEYCLOAK__INTERNAL_URL: http://keycloak:8080
+      MEMORY__CHECKPOINTER: postgres
+      MEMORY__POSTGRES_URL: postgresql://helix:${POSTGRES_PASSWORD}@postgres:5432/helix
+      RATE_LIMIT__BACKEND: redis
+      REDIS__URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      TOOLS__MCP__URL: http://mcp:8100/mcp
+      TOOLS__MCP__ACTOR_SECRET: ${TOOLS__MCP__ACTOR_SECRET}
+      TOOLS__SANDBOX__MODE: service
+    ports: ["127.0.0.1:8000:8000"]
+    networks: [front, data, tools]
+    extra_hosts: ["host.docker.internal:host-gateway"] # an Ollama running on the host
+    volumes:
+      - knowledge:/app/data/processed:ro
+      - sandbox-socket:/run/sandbox:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+      ingest: { condition: service_completed_successfully }
+      # The assistant degrades without these (ADR 010), so it only waits for them to start.
+      redis: { condition: service_started }
+      keycloak: { condition: service_started }
+      mcp: { condition: service_started }
+      sandbox: { condition: service_started }
+    healthcheck:
+      # Liveness, not readiness: a restart cannot fix Pinecone being down.
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 40s
+    stop_grace_period: 15s # open answer streams get 10 s to finish
+
+  ui:
+    # Holds no key: only its OIDC client secret. Everything else goes through the API.
+    <<: *app
+    command: ["bank-ui"]
+    environment:
+      LOG_JSON: "true"
+      AUTH__PROVIDER: keycloak
+      UI__API_BASE_URL: http://api:8000
+    ports: ["127.0.0.1:8501:8501"]
+    networks: [front]
+    secrets:
+      - source: ui-oidc
+        target: /app/.streamlit/secrets.toml
+    depends_on:
+      api: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+networks:
+  front: # ui, api, keycloak
+  data: # the databases. Not `internal`, or their ports could not be published to the host
+  tools: # api and the MCP server only, with no route to the internet
+    internal: true
 
 volumes:
   pgdata:
+  knowledge: # parsed documents and BM25 statistics, written by `ingest`, read by `api`
+  enterprise: # the MCP server's (fictional) data and audit log
+  sandbox-socket:
+
+secrets:
+  ui-oidc:
+    file: ./ui-secrets.toml

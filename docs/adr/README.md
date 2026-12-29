@@ -19,3 +19,4 @@ gets a new ADR that supersedes the old one.
 | 011 | [Local infrastructure with Docker Compose](011-local-infrastructure.md) | Accepted |
 | 012 | [Enterprise tools, the analysis sandbox and human approval](012-tools-sandbox-approval.md) | Accepted |
 | 013 | [Feedback loop and evaluation](013-feedback-and-evaluation.md) | Accepted |
+| 014 | [Containerised deployment](014-containerised-deployment.md) | Accepted |

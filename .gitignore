@@ -20,6 +20,7 @@ build/
 *.sqlite
 *.db
 .streamlit/secrets.toml
+infra/ui-secrets.toml
 
 # IDE / OS
 .vscode/

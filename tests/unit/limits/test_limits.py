@@ -62,13 +62,15 @@ async def test_memory_limiter_is_bounded() -> None:
 
 
 async def test_redis_limiter_shares_one_bucket_across_replicas(fake_redis: FakeAsyncRedis) -> None:
+    # The script uses the real clock, so refill slowly: a busy machine must not change the result.
+    slow = BucketSpec(capacity=3, per_minute=0.6)
     replica_a, replica_b = RedisRateLimiter(fake_redis), RedisRateLimiter(fake_redis)
-    decisions = [await r.acquire("user:u", BUCKET, 1) for r in (replica_a, replica_b, replica_a)]
+    decisions = [await r.acquire("user:u", slow, 1) for r in (replica_a, replica_b, replica_a)]
     assert [d.remaining for d in decisions] == pytest.approx([2, 1, 0], abs=0.01)
-    refused = await replica_b.acquire("user:u", BUCKET, 1)
+    refused = await replica_b.acquire("user:u", slow, 1)
     assert not refused.allowed
-    assert 0 < refused.retry_after_s <= 1.0
-    assert 0 < await fake_redis.pttl("helix:ratelimit:user:u") <= 4000  # forgotten when full
+    assert 90 < refused.retry_after_s <= 100  # one token at 0.01 per second
+    assert 0 < await fake_redis.pttl("helix:ratelimit:user:u") <= 301_000  # forgotten when full
 
 
 async def test_redis_limiter_never_overspends_under_concurrency(fake_redis: FakeAsyncRedis) -> None:

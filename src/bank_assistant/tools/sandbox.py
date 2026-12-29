@@ -8,10 +8,12 @@ hidden in a document or a tool result. Three layers, so no single mistake is eno
    with ``_``, which closes the ``().__class__.__mro__...`` route out of a restricted scope.
 2. **Restricted runtime** inside the sandbox (``infra/sandbox/runner.py``): minimal builtins,
    and an import hook that refuses anything outside the allow-list.
-3. **Isolation** (``DockerSandbox``): a fresh container per run. No network, read-only
+3. **Isolation**. ``DockerSandbox``: a fresh container per run. No network, read-only
    filesystem with a small ``/tmp``, memory/CPU/process caps, every Linux capability
    dropped, ``no-new-privileges``, and an unprivileged user. The container is killed at the
-   timeout.
+   timeout. ``ServiceSandbox``: the same limits on one long-running container, reached over a
+   Unix socket, with a fresh process and user per run (``infra/sandbox/server.py``). It is for
+   an API that is itself a container and must not be given the Docker socket (ADR 014).
 
 Layers 1 and 2 are bypassable in theory (Python was never designed to be sandboxed in
 process); layer 3 is the real boundary. ``LocalSandbox`` has only layers 1 and 2, so it is
@@ -28,13 +30,21 @@ import asyncio
 import json
 import subprocess
 import sys
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+import httpx
+
 from bank_assistant.config import SandboxSettings
-from bank_assistant.errors import ToolError, ToolInputError, ToolTimeoutError
+from bank_assistant.errors import (
+    SandboxUnavailableError,
+    ToolError,
+    ToolInputError,
+    ToolTimeoutError,
+)
 from bank_assistant.logging_setup import get_logger
 from bank_assistant.resilience.guard import Dependency, Resilience
 
@@ -153,6 +163,10 @@ def _parse(raw: bytes, stderr: bytes, max_chars: int, duration_ms: float) -> San
         # No JSON: the process died (out of memory, killed). stderr explains; keep it short.
         reason = stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or ["no output"]
         return SandboxResult(False, "", f"the analysis process failed: {reason[0][:200]}")
+    return _result(result, max_chars, duration_ms)
+
+
+def _result(result: dict[str, Any], max_chars: int, duration_ms: float) -> SandboxResult:
     stdout = str(result.get("stdout", ""))
     if len(stdout) > max_chars:
         stdout = stdout[:max_chars] + "\n... (output truncated)"
@@ -230,6 +244,47 @@ class DockerSandbox:
         return result
 
 
+class ServiceSandbox:
+    """A running sandbox container, reached over a Unix socket it shares with the API."""
+
+    def __init__(
+        self, settings: SandboxSettings, transport: httpx.AsyncBaseTransport | None = None
+    ) -> None:
+        self.settings = settings
+        self._transport = transport  # tests; otherwise a new socket connection per call
+
+    async def _send(self, method: str, path: str, timeout_s: float, **kw: Any) -> httpx.Response:
+        transport = self._transport or httpx.AsyncHTTPTransport(uds=self.settings.socket_path)
+        timeout = httpx.Timeout(timeout_s, connect=2.0)
+        try:
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://sandbox", timeout=timeout
+            ) as client:
+                return await client.request(method, path, **kw)
+        except httpx.HTTPError as exc:
+            raise SandboxUnavailableError(f"sandbox service: {type(exc).__name__}") from exc
+
+    async def ping(self) -> None:
+        response = await self._send("GET", "/health", 2.0)
+        if response.status_code != 200:
+            raise SandboxUnavailableError(f"sandbox service: HTTP {response.status_code}")
+
+    async def run(self, code: str, data: dict[str, Any]) -> SandboxResult:
+        payload = json.loads(_payload(code, data))  # checked, and made JSON-safe
+        payload["timeout_s"] = self.settings.timeout_s
+        started = time.perf_counter()
+        # The service enforces the limit; the extra seconds cover waiting for a free slot.
+        response = await self._send("POST", "/run", self.settings.timeout_s + 12.0, json=payload)
+        ms = (time.perf_counter() - started) * 1000
+        if response.status_code == 504:
+            raise ToolTimeoutError(f"analysis exceeded {self.settings.timeout_s:.0f} s")
+        if response.status_code != 200:
+            raise SandboxUnavailableError(f"sandbox service: HTTP {response.status_code}")
+        result = _result(response.json(), self.settings.max_output_chars, ms)
+        log.info("sandbox_run", mode="service", ok=result.ok, duration_ms=round(ms))
+        return result
+
+
 class LocalSandbox:
     """Development only: the same runner in a subprocess, without container isolation."""
 
@@ -248,6 +303,8 @@ class LocalSandbox:
 def build_sandbox(settings: SandboxSettings) -> Sandbox | None:
     if settings.mode == "docker":
         return DockerSandbox(settings)
+    if settings.mode == "service":
+        return ServiceSandbox(settings)
     if settings.mode == "local":
         log.warning("sandbox_local_mode", note="analysis code runs without isolation (dev only)")
         return LocalSandbox(settings)

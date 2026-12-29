@@ -483,11 +483,14 @@ class McpSettings(BaseModel):
 class SandboxSettings(BaseModel):
     """Where LLM-written analysis code runs (tools/sandbox.py)."""
 
-    # docker: a throwaway container with no network (production). local: a subprocess with
-    # only static checks, for development without Docker; refused in prod. disabled: no tool.
-    mode: Literal["docker", "local", "disabled"] = "docker"
-    image: str = "helix-sandbox:1"
+    # docker: a throwaway container per run, started through the Docker CLI (the API runs on
+    # the host). service: a sandbox container that is already running, reached over a Unix
+    # socket (the API is itself a container; ADR 014). local: a subprocess with only static
+    # checks, for development without Docker; refused in prod. disabled: no tool.
+    mode: Literal["docker", "service", "local", "disabled"] = "docker"
+    image: str = "helix-sandbox:2"
     docker_binary: str = "docker"
+    socket_path: str = "/run/sandbox/sandbox.sock"
     timeout_s: float = Field(default=20.0, gt=0, le=120)
     memory: str = "256m"
     cpus: float = Field(default=0.5, gt=0, le=4)

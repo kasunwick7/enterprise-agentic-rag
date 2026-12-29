@@ -161,6 +161,15 @@ class IngestionPipeline:
         log.info("ingestion_done", **report.__dict__)
         return report
 
+    async def up_to_date(self) -> bool:
+        """True if a run would change nothing. Local files only: no API is called, so a
+        restart of the stack neither spends quota nor depends on Pinecone being up."""
+        if not self.bm25_stats_path.exists():
+            return False
+        catalog = Catalog.model_validate_json(self.catalog_path.read_text(encoding="utf-8"))
+        stored = {d.metadata.doc_id: d.fingerprint for d in await self.store.list_all()}
+        return stored == {e.doc_id: self._fingerprint(e) for e in catalog.documents}
+
     async def prepare_only(self) -> list[PreparedDocument]:
         """Parse and chunk without touching any external service (``--dry-run``)."""
         catalog = Catalog.model_validate_json(self.catalog_path.read_text(encoding="utf-8"))

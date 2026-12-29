@@ -20,6 +20,8 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 from pydantic import Field
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from bank_assistant.auth.actor import META_KEY, Actor, verify_actor
 from bank_assistant.auth.principal import POLICY, Permission
@@ -55,6 +57,11 @@ def build_server(store: EnterpriseStore, actor_secret: str) -> MCPServer:
             "transaction statistics, ITSM tickets, cards and the admin audit log."
         ),
     )
+
+    @mcp.custom_route("/health", methods=["GET"], include_in_schema=False)  # type: ignore[untyped-decorator]
+    async def health(_: Request) -> JSONResponse:
+        """For the container's health check: the process answers. No data, so no actor token."""
+        return JSONResponse({"status": "ok"})
 
     def authorize(ctx: Context, permission: Permission) -> Actor:
         meta = ctx.request_context.meta or {}

@@ -3,6 +3,7 @@
 uv run bank-ingest              # incremental: only changed documents are embedded
 uv run bank-ingest --force      # re-embed everything
 uv run bank-ingest --dry-run    # parse + chunk only, no external calls
+uv run bank-ingest --if-changed # do nothing if every document is already ingested
 """
 
 from __future__ import annotations
@@ -44,6 +45,10 @@ async def _dry_run(settings: Settings) -> None:
     print(f"chunk tokens: min {min(sizes)}, median {statistics.median(sizes)}, max {max(sizes)}")
 
 
+async def _up_to_date(settings: Settings) -> bool:
+    return await _pipeline(settings, InMemoryIndex(), InMemoryIndex()).up_to_date()
+
+
 async def _run(settings: Settings, force: bool) -> IngestionReport:
     if settings.pinecone_api_key is None:
         raise ConfigurationError("PINECONE_API_KEY is required for ingestion")
@@ -73,6 +78,7 @@ async def _run(settings: Settings, force: bool) -> IngestionReport:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Ingest the knowledge base into Pinecone.")
     parser.add_argument("--force", action="store_true", help="re-embed all documents")
+    parser.add_argument("--if-changed", action="store_true", help="exit at once if nothing changed")
     parser.add_argument("--dry-run", action="store_true", help="parse and chunk only")
     args = parser.parse_args(argv)
 
@@ -81,6 +87,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.dry_run:
             aio.run(_dry_run(settings))
+            return 0
+        if args.if_changed and not args.force and aio.run(_up_to_date(settings)):
+            print("knowledge base is up to date")
             return 0
         report = aio.run(_run(settings, args.force))
         return 1 if report.failed else 0

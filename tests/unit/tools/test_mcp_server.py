@@ -11,6 +11,7 @@ from typing import Any
 import jwt
 import pytest
 from mcp.client.client import Client
+from starlette.testclient import TestClient
 
 from bank_assistant.auth.actor import META_KEY, approval_digest, sign_actor, verify_actor
 from bank_assistant.auth.principal import Role
@@ -194,3 +195,10 @@ def test_a_database_from_an_older_seed_is_rebuilt(tmp_path: Path) -> None:
     assert card is not None
     assert card["status"] == "active"  # fresh data
     EnterpriseStore(path, today=TODAY)  # current version: kept as is
+
+
+def test_health_needs_no_token_and_tells_nothing(db: EnterpriseStore) -> None:
+    with TestClient(build_server(db, SECRET).streamable_http_app(stateless_http=True)) as http:
+        response = http.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}

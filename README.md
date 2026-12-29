@@ -5,25 +5,82 @@ orchestration over hybrid RAG in Pinecone, with FastAPI, Streamlit, MCP tools, R
 and LangSmith tracing. LLM providers (Gemini, OpenAI, Anthropic, Ollama) are swappable by
 configuration.
 
-> Status: **Phase 10 — memory, feedback and evaluation**, on top of hybrid retrieval, the
-> multi-agent graph, Keycloak RBAC, enterprise tools with human approval, the research agent,
-> guardrails and resilience. Next: the full Compose stack and the architecture diagram.
-> Design decisions live in [`docs/adr/`](docs/adr/README.md).
+![CI](https://github.com/kasunwick7/enterprise-agentic-rag/actions/workflows/ci.yml/badge.svg)
+
+- **Ask** about policies, architecture, runbooks, incidents, product specs and meeting notes, and get
+  a streamed answer that cites the documents and tool results it is based on.
+- **Watch** the agents work: plan, searches, tool calls, checks and failures, live next to the chat.
+- **Trust** it within limits: access control is enforced by code, untrusted text is treated as data,
+  answers are checked against their sources, and writes wait for a person.
+
+| Read | For |
+|---|---|
+| [Architecture](docs/architecture.md) | diagrams: containers, one question, the research agent, approvals |
+| [Assumptions and trade-offs](docs/assumptions-and-trade-offs.md) | what was assumed, what each choice costs, known limits |
+| [Decision records](docs/adr/README.md) | the reasoning behind each part |
+| [Demo script](docs/demo.md) | a 45-minute tour with questions to ask |
 
 ## Quickstart
 
-Requires [uv](https://docs.astral.sh/uv/). uv installs Python 3.12 for you.
+Needs [Docker](https://docs.docker.com/get-docker/) and [uv](https://docs.astral.sh/uv/) (which
+installs Python 3.12), a [Gemini API key](https://aistudio.google.com/apikey) and a
+[Pinecone](https://www.pinecone.io/) key. Free tiers are enough.
 
 ```bash
-uv sync                       # core deps + dev tools
-cp .env.example .env          # then fill in GOOGLE_API_KEY (and others as needed)
+cp .env.example .env          # then fill in GOOGLE_API_KEY and PINECONE_API_KEY
+uv run bank-dev-setup         # once: random local passwords, git-ignored
+docker compose -f infra/compose.yaml --profile app up -d --build --wait
+```
+
+Open http://localhost:8501, click **Sign in with Helix SSO** and sign in as one of the demo users.
+Their password is `HELIX_DEMO_PASSWORD` in `infra/.env`.
+
+| User | Role | May |
+|---|---|---|
+| `mei.lin` | viewer | chat and search public and internal documents |
+| `ruwan.silva` | analyst | also confidential documents, live data and Python analysis |
+| `aisha.khan` | admin | also restricted documents, admin tools (with approval), drills, feedback overview |
+| `noah.perera` | none | sign in, and be refused |
+
+The first start embeds the 46 documents into Pinecone (about ten seconds); later starts skip that.
+
+```bash
+docker compose -f infra/compose.yaml --profile app ps            # what is running
+docker compose -f infra/compose.yaml --profile app logs -f api   # structured JSON logs
+docker compose -f infra/compose.yaml --profile app down          # stop, keep the data
+```
+
+The Keycloak admin console is at http://localhost:8080 (user `admin`, password
+`KC_BOOTSTRAP_ADMIN_PASSWORD`). To use an Ollama running on your machine, set
+`OLLAMA_BASE_URL=http://host.docker.internal:11434` in `.env`.
+See [ADR 014](docs/adr/014-containerised-deployment.md) for how the containers are separated.
+
+## Development
+
+Run the services in Docker and the code on your machine:
+
+```bash
+uv sync                                               # core deps + dev tools
+docker compose -f infra/compose.yaml up -d --wait     # only Postgres, Redis, Keycloak
+docker build -t helix-sandbox:2 infra/sandbox         # once: the Python analysis sandbox
+uv run bank-ingest  # once: fills Pinecone and data/processed
+uv run bank-mcp     # enterprise MCP server on http://127.0.0.1:8100/mcp
+uv run bank-api     # FastAPI on http://127.0.0.1:8000 (OpenAPI docs at /docs)
+uv run bank-ui      # Streamlit on http://localhost:8501, talks to the API
+```
+
+(If the full stack is running, stop its `api` and `ui` first: they use the same ports.)
+
+```bash
 uv run pytest -m "not integration"   # offline unit tests
-uv run pytest -m integration         # live smoke tests against your configured LLMs
+uv run pytest -m integration         # live tests against your configured services
 uv run pre-commit install            # lint/format/type-check on every commit
 ```
 
-Optional providers: `uv sync --extra openai`, `--extra anthropic`, `--extra ollama`
-(or `--all-extras`).
+Without Docker, skip the compose and build commands: the app falls back to hard-coded demo
+users, SQLite and in-process rate limits; set `TOOLS__SANDBOX__MODE=local` for analysis without
+container isolation (refused in `prod`). Optional LLM providers: `uv sync --extra openai`,
+`--extra anthropic`, `--extra ollama` (or `--all-extras`).
 
 ## Switching LLM providers
 
@@ -62,31 +119,9 @@ Retrieval eval (21 cases, document-level, top-6):
 
 See [ADR 005](docs/adr/005-hybrid-retrieval.md) for the design.
 
-## Run the assistant
+## Chat and API
 
-Full stack (needs Docker Desktop):
-
-```bash
-uv run bank-dev-setup                                 # once: random local secrets (git-ignored)
-docker compose -f infra/compose.yaml up -d --wait     # Postgres, Redis, Keycloak
-docker build -t helix-sandbox:1 infra/sandbox         # once: the Python analysis sandbox
-uv run bank-mcp     # enterprise MCP server on http://127.0.0.1:8100/mcp
-uv run bank-api     # FastAPI on http://127.0.0.1:8000 (OpenAPI docs at /docs)
-uv run bank-ui      # Streamlit on http://localhost:8501, talks to the API
-```
-
-Click **Sign in with Helix SSO** and log in on Keycloak as `mei.lin` (viewer), `ruwan.silva`
-(analyst) or `aisha.khan` (admin). The password is `HELIX_DEMO_PASSWORD` in `infra/.env`.
-`noah.perera` can sign in but has no assistant role, so he gets a 403. The Keycloak admin console
-is at http://localhost:8080 (user `admin`, password `KC_BOOTSTRAP_ADMIN_PASSWORD`).
-See [ADR 011](docs/adr/011-local-infrastructure.md).
-
-Without Docker, skip the compose and build commands: the app falls back to hard-coded demo
-users, SQLite and in-process rate limits; set `TOOLS__SANDBOX__MODE=local` for analysis without
-container isolation (refused in `prod`).
-
-Each answer
-streams in the chat while the **Agent activity** panel shows the active LangGraph node and each
+Each answer streams in the chat while the **Agent activity** panel shows the active LangGraph node and each
 node's duration, the supervisor's plan, knowledge-search calls with hits and relevance, memory
 updates, research steps, citation checks and response status. Sources are listed under every
 answer.
@@ -281,6 +316,18 @@ answer (and says so) instead of failing the turn. Conversations persist in Postg
 `data/state/checkpoints.sqlite` without Docker). Set `LANGSMITH_TRACING=true` in `.env` to trace every turn.
 See [ADR 004](docs/adr/004-langgraph-supervisor.md) and [ADR 007](docs/adr/007-memory.md).
 
+## Reading the code
+
+To follow one question from the browser to the answer, read in this order:
+
+1. `ui/app.py`, `ui/client.py`: send the message, read the event stream
+2. `api/routes.py`, `api/deps.py`: verify the token, spend from the bucket, open the stream
+3. `graph/service.py`: one turn: lock, time budget, events
+4. `graph/builder.py`: every node, edge, timeout and error handler in one place
+5. `guardrails/nodes.py`, `graph/supervisor.py`: check the question, make the plan
+6. `retrieval/hybrid.py`, `research/graph.py`, `graph/tool_agent.py`: gather evidence
+7. `graph/response_agent.py`, `guardrails/grounding.py`: write the answer and check it
+
 ## Layout
 
 ```
@@ -314,6 +361,6 @@ evals/               evaluation case sets
 tests/
   unit/              offline, fast (fake chat model)
   integration/       live tests against LLMs, Pinecone and the Docker services (-m integration)
-docs/adr/            architecture decision records
-infra/               compose.yaml, Keycloak realm, Postgres init
+docs/                architecture, trade-offs, demo script, decision records (adr/)
+infra/               compose.yaml, app image, sandbox image and service, Keycloak realm, Postgres init
 ```

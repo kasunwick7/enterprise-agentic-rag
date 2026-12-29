@@ -22,7 +22,7 @@ from bank_assistant.retrieval.hybrid import Evidence
 from bank_assistant.tools.models import ToolResult, ToolSpec
 from bank_assistant.tools.policy import MCP_TOOL_RULES, PYTHON_RULE, PYTHON_TOOL
 
-PROMPT_VERSION = "2026-12-29.2"
+PROMPT_VERSION = "2026-12-30.1"
 ASSISTANT_NAME = "Helix Assist"
 
 # A canary: a random marker in every system prompt that a model has no reason to repeat. If it

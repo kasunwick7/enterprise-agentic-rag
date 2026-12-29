@@ -80,7 +80,8 @@ numbers instead of retyping them. LLM-written code is untrusted, so it passes th
    - No pandas or numpy file methods (`read_*`, `to_csv`, `load`).
 2. **Restricted runner** in the sandbox: minimal builtins, and an import hook with the same
    allow-list.
-3. **Isolation**: `docker run --rm` with the container `helix-sandbox:1`:
+3. **Isolation**: `docker run --rm` with the container `helix-sandbox:2` (in the Compose stack, a
+   long-running container with the same limits: [ADR 014](014-containerised-deployment.md)):
    - No network: `--network none`.
    - Read-only root filesystem, plus a 16 MB noexec `/tmp`.
    - Resource caps: 256 MB memory, half a CPU, 64 processes.

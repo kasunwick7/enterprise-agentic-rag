@@ -98,6 +98,24 @@ async def test_second_run_skips_unchanged_documents(h: Harness) -> None:
     assert h.embedder.embedded == []  # no embedding cost for unchanged docs
 
 
+async def test_up_to_date_only_after_a_complete_run_with_no_changes_since(h: Harness) -> None:
+    assert not await h.pipeline().up_to_date()  # nothing ingested yet
+    await h.pipeline().run()
+    assert await h.pipeline().up_to_date()
+
+    h.doc("INC-2025-0012")["access_level"] = "restricted"  # changed
+    h.save_catalog()
+    assert not await h.pipeline().up_to_date()
+    await h.pipeline().run()
+    h.catalog["documents"].pop()  # removed: its vectors still have to be deleted
+    h.save_catalog()
+    assert not await h.pipeline().up_to_date()
+    await h.pipeline().run()
+    assert await h.pipeline().up_to_date()
+    (h.root / "processed" / "bm25_stats.json").unlink()
+    assert not await h.pipeline().up_to_date()
+
+
 async def test_reclassified_document_moves_namespace(h: Harness) -> None:
     await h.pipeline().run()
     h.doc("INC-2025-0012")["access_level"] = "restricted"
