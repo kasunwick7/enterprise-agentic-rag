@@ -8,6 +8,11 @@
     POST   /v1/threads/{thread_id}/approval approve or reject the pending action (SSE)
     GET    /v1/threads/{thread_id}/messages conversation history and any pending action
     DELETE /v1/threads/{thread_id}          forget a conversation
+    POST   /v1/feedback                     rate an answer (thumbs up/down, reasons, comment)
+    GET    /v1/memories                     what the assistant remembers about the caller
+    DELETE /v1/memories/{memory_id}         forget one note
+    DELETE /v1/memories                     forget everything about the caller
+    GET    /v1/ops/feedback                 ratings overview for reviewers (operate permission)
     GET    /v1/ops/resilience               breakers and active faults (operate permission)
     PUT    /v1/ops/faults                   set injected faults (dev/test only)
     DELETE /v1/ops/faults                   clear injected faults
@@ -52,14 +57,26 @@ from bank_assistant.api.schemas import (
     THREAD_ID_PATTERN,
     BreakerOut,
     FaultsRequest,
+    FeedbackRequest,
+    FeedbackResponse,
     HealthResponse,
+    MemoryList,
     MeResponse,
     MessageOut,
     ResilienceStatus,
     ThreadMessages,
 )
 from bank_assistant.auth.principal import Permission, Principal
-from bank_assistant.errors import AppError, AuthorizationError, ConflictError, InvalidRequestError
+from bank_assistant.errors import (
+    AppError,
+    AuthorizationError,
+    ConflictError,
+    InvalidRequestError,
+    MemoryStoreError,
+    NotFoundError,
+)
+from bank_assistant.feedback.models import FeedbackSummary
+from bank_assistant.feedback.service import FeedbackService
 from bank_assistant.graph.service import (
     ApprovalEvent,
     ChatEvent,
@@ -68,6 +85,7 @@ from bank_assistant.graph.service import (
     FinalEvent,
 )
 from bank_assistant.logging_setup import get_logger
+from bank_assistant.memory.store import UserMemory
 from bank_assistant.resilience.faults import CATALOG as FAULT_CATALOG
 
 log = get_logger(__name__)
@@ -231,9 +249,71 @@ async def delete_thread(
     return Response(status_code=204)
 
 
+# --- feedback and long-term memory (ADR 007, 013) ----------------------------------------------
+
+
+def _feedback(service: ChatService) -> FeedbackService:
+    if service.feedback is None:
+        raise MemoryStoreError("feedback is not configured")
+    return service.feedback
+
+
+@v1.post("/feedback", response_model=FeedbackResponse, tags=["feedback"], dependencies=_read_limit)
+async def rate_answer(
+    body: FeedbackRequest, principal: PrincipalDep, service: ServiceDep
+) -> FeedbackResponse:
+    answer = await service.find_answer(principal, body.thread_id, body.answer_id)
+    record = await _feedback(service).rate(
+        principal, answer, body.rating, body.reasons, body.comment
+    )
+    return FeedbackResponse(
+        answer_id=record.answer_id, rating=record.rating, reasons=record.reasons
+    )
+
+
+def _memory(service: ChatService) -> UserMemory:
+    if service.memory is None:
+        raise NotFoundError("long-term memory is off", user_message="Saved notes are turned off.")
+    return service.memory
+
+
+# The user id always comes from the token: there is no way to ask for someone else's notes.
+@v1.get("/memories", response_model=MemoryList, tags=["memory"], dependencies=_read_limit)
+async def list_memories(principal: PrincipalDep, service: ServiceDep) -> MemoryList:
+    if service.memory is None:
+        return MemoryList(enabled=False, memories=[])
+    return MemoryList(enabled=True, memories=await service.memory.notes(principal.user_id))
+
+
+@v1.delete("/memories/{memory_id}", status_code=204, tags=["memory"], dependencies=_read_limit)
+async def delete_memory(
+    memory_id: ThreadIdPath, principal: PrincipalDep, service: ServiceDep
+) -> Response:
+    if not await _memory(service).delete(principal.user_id, memory_id):
+        raise NotFoundError(f"no memory {memory_id}")
+    return Response(status_code=204)
+
+
+@v1.delete("/memories", status_code=204, tags=["memory"], dependencies=_read_limit)
+async def forget_me(principal: PrincipalDep, service: ServiceDep) -> Response:
+    deleted = await _memory(service).clear(principal.user_id)
+    log.info("memories_cleared", user_id=principal.user_id, count=deleted)
+    return Response(status_code=204)
+
+
 # --- operations (ADR 010) -----------------------------------------------------------------------
 
 OperatorDep = Annotated[Principal, Depends(require(Permission.OPERATE))]
+
+
+@v1.get(
+    "/ops/feedback",
+    response_model=FeedbackSummary,
+    tags=["operations"],
+    dependencies=_read_limit,
+)
+async def feedback_summary(principal: OperatorDep, service: ServiceDep) -> FeedbackSummary:
+    return await _feedback(service).summary()
 
 
 def _resilience_status(service: ChatService) -> ResilienceStatus:

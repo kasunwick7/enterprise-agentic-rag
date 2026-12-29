@@ -1,5 +1,7 @@
 """Conversation memory: per-turn reset, rolling summarisation, and the checkpointer (ADR 007).
 
+What is remembered *between* conversations lives in the ``memory`` package.
+
 **Short-term memory** is the checkpointer. After every node LangGraph saves the whole state
 under the run's ``thread_id``; the next turn on that thread starts from it. That is how the
 assistant remembers earlier questions, and also what lets a run pause for human approval and
@@ -22,11 +24,11 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.runtime import Runtime
 from langgraph.types import Overwrite
 
-from bank_assistant.aio import ensure_selector_loop
 from bank_assistant.config import MemorySettings
-from bank_assistant.errors import ConfigurationError
+from bank_assistant.graph.context import AgentContext
 from bank_assistant.graph.events import ActivityKind, emit
 from bank_assistant.graph.prompts import SUMMARY_SYSTEM, render_transcript
 from bank_assistant.graph.state import STATE_TYPES, AgentState
@@ -34,11 +36,12 @@ from bank_assistant.knowledge.chunker import estimate_tokens
 from bank_assistant.knowledge.models import AccessLevel, Department, DocumentType
 from bank_assistant.llm import ModelHandle
 from bank_assistant.logging_setup import get_logger
+from bank_assistant.postgres import open_pool
 
 log = get_logger(__name__)
 
 
-def begin_turn(state: AgentState) -> dict[str, Any]:
+def begin_turn(state: AgentState, runtime: Runtime[AgentContext]) -> dict[str, Any]:
     """Reset per-turn keys; ``Overwrite`` bypasses the append/merge reducers."""
     history = len(state.get("messages", [])) - 1
     emit(
@@ -51,6 +54,8 @@ def begin_turn(state: AgentState) -> dict[str, Any]:
     )
     return {
         "turn": state.get("turn", 0) + 1,
+        "run_id": runtime.context.run_id,
+        "memories": [],
         "intent": None,
         "plan": [],
         "active_step": None,
@@ -157,34 +162,15 @@ async def open_checkpointer(settings: MemorySettings) -> AsyncIterator[BaseCheck
 async def _postgres_saver(
     settings: MemorySettings, serde: JsonPlusSerializer
 ) -> AsyncIterator[BaseCheckpointSaver[Any]]:
-    """Checkpoints in Postgres, shared by every API replica (ADR 007).
-
-    A connection pool rather than one connection: concurrent turns each borrow a connection.
-    ``autocommit`` and ``dict_row`` are what the saver expects; ``prepare_threshold=0`` turns
-    off server-side prepared statements, which break behind PgBouncer-style poolers.
-    """
-    if settings.postgres_url is None:
-        raise ConfigurationError("MEMORY__POSTGRES_URL is not set")
-    ensure_selector_loop("the Postgres checkpointer")
+    """Checkpoints in Postgres, shared by every API replica (ADR 007)."""
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-    from psycopg.rows import dict_row
-    from psycopg_pool import AsyncConnectionPool
 
-    pool: AsyncConnectionPool[Any] = AsyncConnectionPool(
-        settings.postgres_url.get_secret_value(),
-        min_size=1,
+    async with open_pool(
+        settings.postgres_url,
         max_size=settings.postgres_pool_size,
-        open=False,
-        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
-    )
-    try:
-        await pool.open(wait=True, timeout=10)
-    except Exception as exc:
-        raise ConfigurationError(f"cannot connect to Postgres: {exc}") from exc
-    try:
+        purpose="the Postgres checkpointer",
+    ) as pool:
         saver = AsyncPostgresSaver(pool, serde=serde)
         await saver.setup()  # creates/migrates the checkpoint tables
         log.info("checkpointer_ready", backend="postgres", pool_size=settings.postgres_pool_size)
         yield saver
-    finally:
-        await pool.close()

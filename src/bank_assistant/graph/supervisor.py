@@ -29,7 +29,12 @@ from bank_assistant.auth.principal import Permission
 from bank_assistant.config import GraphSettings
 from bank_assistant.graph.context import AgentContext
 from bank_assistant.graph.events import ActivityKind, emit
-from bank_assistant.graph.prompts import REPLAN_FEEDBACK, render_transcript, supervisor_system
+from bank_assistant.graph.prompts import (
+    REPLAN_FEEDBACK,
+    render_transcript,
+    render_user_notes,
+    supervisor_system,
+)
 from bank_assistant.graph.state import AgentError, AgentState, PlanStep, SearchTask, agent_error
 from bank_assistant.knowledge.models import Department, DocumentType
 from bank_assistant.llm import ModelHandle
@@ -272,6 +277,7 @@ class Supervisor:
                 )
             ),
             HumanMessage(
+                f"{render_user_notes(state.get('memories', []))}"
                 f"Conversation so far:\n{render_transcript(history, state.get('summary', ''))}"
                 f"\n\nLATEST user message:\n{question}" + (f"\n\n{feedback}" if feedback else "")
             ),

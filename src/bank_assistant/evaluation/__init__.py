@@ -1,1 +1,1 @@
-"""Offline evaluations (retrieval now; answer quality in later phases)."""
+"""Offline evaluations: retrieval alone, and whole answers against golden cases."""

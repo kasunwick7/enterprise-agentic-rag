@@ -56,6 +56,8 @@ for key, default in (
     ("panel", None),
     ("threads", {}),
     ("expired", False),
+    ("notes", None),  # what the assistant remembers about the user; None = fetch again
+    ("ratings", {}),  # answer id -> rating already sent in this session
     ("pending", None),  # the action the conversation is paused on, from the API
 ):
     ss.setdefault(key, default)
@@ -79,9 +81,9 @@ def _api_failed(exc: ApiError) -> str:
 
 
 def _sign_out() -> None:
-    for key in ("token", "me", "panel"):
+    for key in ("token", "me", "panel", "notes"):
         ss[key] = None
-    ss.messages, ss.threads, ss.expired = [], {}, False
+    ss.messages, ss.threads, ss.ratings, ss.expired = [], {}, {}, False
     if SSO and st.user.is_logged_in:
         st.logout()  # ends the Keycloak session too (OIDC end-session), then reloads
     st.rerun()
@@ -110,6 +112,7 @@ def _load_history() -> None:
         {
             "role": m["role"],
             "content": m["content"],
+            "id": m.get("id"),
             "citations": [
                 {"marker": s.get("marker"), "doc_id": s.get("doc_id"), "title": s.get("title")}
                 for s in m.get("sources", [])
@@ -170,6 +173,7 @@ def _stream_turn(events: Iterator[dict[str, Any]], answer_slot: Any, panel_slot:
         ss.messages.append(
             {
                 "role": "assistant",
+                "id": final.get("answer_id"),
                 "content": final["message"],  # authoritative; the draft may differ (ADR 009)
                 "citations": _citations(answer),
                 "notes": answer.get("notes", []),
@@ -182,6 +186,47 @@ def _stream_turn(events: Iterator[dict[str, Any]], answer_slot: Any, panel_slot:
             {"role": "assistant", "content": failure or "No answer was produced.", "error": True}
         )
     ss.panel = panel.snapshot()
+    ss.notes = None  # the turn may have changed them
+
+
+def _send_rating(
+    answer_id: str, rating: str, reasons: list[str] | None = None, comment: str = ""
+) -> bool:
+    try:
+        client.rate(ss.token, ss.thread_id, answer_id, rating, reasons, comment)
+    except ApiError as exc:
+        st.toast(_api_failed(exc), icon=":material/error:")
+        return False
+    ss.ratings[answer_id] = rating
+    ss.notes = None  # "too long" becomes a saved preference
+    st.toast("Thanks, your feedback was saved.", icon=":material/check:")
+    return True
+
+
+def _rating(message: dict[str, Any]) -> None:
+    """Thumbs under an answer; a thumbs down asks what was wrong."""
+    answer_id = message.get("id")
+    if not answer_id:
+        return
+    picked = st.feedback("thumbs", key=f"rate-{answer_id}")
+    if picked is None:
+        return
+    rating = "up" if picked == 1 else "down"
+    if ss.ratings.get(answer_id) != rating:
+        _send_rating(answer_id, rating)
+    if rating == "down":
+        with st.form(f"why-{answer_id}", border=True):
+            reasons = st.pills(
+                "What was wrong?",
+                list(render.FEEDBACK_REASONS),
+                selection_mode="multi",
+                format_func=lambda r: render.FEEDBACK_REASONS.get(r, r),
+            )
+            comment = st.text_input("Details (optional)", max_chars=500)
+            if st.form_submit_button("Send details") and _send_rating(
+                answer_id, "down", list(reasons or []), comment
+            ):
+                st.rerun()  # the sidebar is drawn already: show the new note at once
 
 
 # --- sign in -----------------------------------------------------------------------------------
@@ -241,6 +286,78 @@ if not ss.me:
     st.stop()
 
 me: dict[str, Any] = ss.me
+
+
+def _notes_panel() -> None:
+    """What the assistant remembers about the user, and the controls to forget it."""
+    if ss.notes is None:
+        try:
+            ss.notes = client.memories(ss.token)
+        except ApiError as exc:
+            st.caption(f":orange[Saved notes: {render.safe(_api_failed(exc))}]")
+            return
+    if not ss.notes["enabled"]:
+        return
+    notes = ss.notes["memories"]
+    with st.expander(f"What I remember ({len(notes)})", icon=":material/psychology:"):
+        if not notes:
+            st.caption(
+                "Nothing yet. Tell me how you like your answers or what you work on, for "
+                'example "I prefer bullet points", and I will use it in later conversations.'
+            )
+            return
+        for note in notes:
+            text, button = st.columns([5, 1])
+            text.caption(render.safe(note["text"]))
+            if button.button(
+                "",
+                key=f"forget-{note['id']}",
+                icon=":material/close:",
+                help="Forget this",
+                type="tertiary",
+            ):
+                _forget(note["id"])
+        if st.button("Forget everything", icon=":material/delete_sweep:", key="forget-all"):
+            _forget(None)
+
+
+def _forget(note_id: str | None) -> None:
+    try:
+        client.forget(ss.token, note_id)
+    except ApiError as exc:
+        st.error(_api_failed(exc))
+        return
+    ss.notes = None
+    st.rerun()
+
+
+def _reviews_panel() -> None:
+    """Operators only: how answers are rated, and what the bad ones have in common."""
+    with st.expander("Answer feedback", icon=":material/thumbs_up_down:"):
+        if not st.toggle("Show ratings", key="show-ratings"):  # fetched only when asked for
+            return
+        try:
+            summary = client.feedback_summary(ss.token)
+        except ApiError as exc:
+            st.caption(f":red[{_api_failed(exc)}]")
+            return
+        if not summary["total"]:
+            st.caption("No ratings yet.")
+            return
+        st.metric(
+            "Satisfaction",
+            f"{summary['satisfaction']:.0%}",
+            help=f"{summary['up']} up, {summary['down']} down",
+        )
+        for reason, count in summary["reasons"].items():
+            st.caption(f"{render.FEEDBACK_REASONS.get(reason, reason)}: {count}")
+        if summary["documents"]:
+            listed = ", ".join(f"{doc} ({n})" for doc, n in summary["documents"].items())
+            st.caption("Cited in answers rated down: " + render.safe(listed))
+        for r in summary["recent_down"][:5]:
+            st.markdown(f":red[:material/thumb_down:] {render.safe(r['question'][:160])}")
+            if r["comment"]:
+                st.caption(render.safe(r["comment"]))
 
 
 def _drills_panel() -> None:
@@ -330,7 +447,9 @@ with st.sidebar:
             ss.threads.pop(ss.thread_id, None)
             _reset_conversation()
             st.rerun()
+    _notes_panel()
     if "operate" in me["permissions"]:
+        _reviews_panel()
         _drills_panel()
     st.divider()
     health = client.health()
@@ -370,6 +489,7 @@ with chat_col:
             st.markdown(render.safe(msg["content"]))
             if msg["role"] == "assistant":
                 render.assistant_extras(msg)
+                _rating(msg)
 
 with panel_col:
     panel_slot = st.empty()

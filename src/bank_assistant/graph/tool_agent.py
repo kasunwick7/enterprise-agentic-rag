@@ -256,7 +256,8 @@ class ApprovalNode:
             )
             log.info("action_approved", tool=action.tool, ok=result.ok)
             _emit_result(result)
-        return {"tool_results": [result], "pending_action": None}
+        # The answer is written in this (resumed) run, so it belongs to this run's trace.
+        return {"tool_results": [result], "pending_action": None, "run_id": ctx.run_id}
 
 
 def _parse_decision(value: Any) -> tuple[bool, str]:

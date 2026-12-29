@@ -39,6 +39,7 @@ bank-api = "bank_assistant.api.cli:main"
 bank-ui = "bank_assistant.ui.cli:main"
 bank-dev-setup = "bank_assistant.devtools.setup:main"
 bank-mcp = "bank_assistant.mcp_server.cli:main"
+bank-eval = "bank_assistant.evaluation.cli:main"
 
 [project.optional-dependencies]
 openai = [

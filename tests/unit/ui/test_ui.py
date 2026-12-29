@@ -172,6 +172,17 @@ def test_client_streams_sse_events_with_auth() -> None:
     assert json.loads(seen[0].content) == {"message": "hello", "thread_id": "c-1"}
 
 
+def test_client_skips_keep_alive_comments() -> None:
+    # FastAPI sends ": ping" when a step is silent for 15 s. After an event with an id, httpx-sse
+    # turns that comment into an event without data, which used to crash the chat page.
+    first = b'event: activity\nid: 1\ndata: {"a": 1}\n\n'
+    body = first + b": ping\n\n" + b'event: final\nid: 2\ndata: {"b": 2}\n\n'
+    stream = {"content-type": "text/event-stream"}
+    client = make_client(lambda _: httpx.Response(200, content=body, headers=stream))
+    events = list(client.stream_chat("tok", "c-1", "hello"))
+    assert [e["event"] for e in events] == ["activity", "final"]
+
+
 def test_client_turns_problem_responses_into_api_errors() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         problem = {"code": "conflict", "detail": "I'm still answering.", "retryable": True}
@@ -204,9 +215,14 @@ def test_client_reports_an_unreachable_api() -> None:
 # --- the Streamlit script ----------------------------------------------------------------------
 
 
+ANSWER_ID = "01a2c254-e9fd-72bc-ac3d-0be272f10667"
+
+
 class FakeApi:
     def __init__(self) -> None:
         self.prompts: list[str] = []
+        self.notes: list[dict[str, Any]] = []
+        self.rated: list[tuple[str, str, list[str], str]] = []
 
     def health(self) -> dict[str, Any]:
         return {"status": "ok", "checks": {}}
@@ -224,11 +240,31 @@ class FakeApi:
 
     def delete_thread(self, token: str, thread_id: str) -> None: ...
 
+    def memories(self, token: str) -> dict[str, Any]:
+        return {"enabled": True, "memories": self.notes}
+
+    def forget(self, token: str, memory_id: str | None = None) -> None:
+        self.notes = [n for n in self.notes if memory_id and n["id"] != memory_id]
+
+    def rate(
+        self,
+        token: str,
+        thread_id: str,
+        answer_id: str,
+        rating: str,
+        reasons: list[str] | None = None,
+        comment: str = "",
+    ) -> None:
+        self.rated.append((answer_id, rating, reasons or [], comment))
+        if "too_long" in (reasons or []):  # as the real API does
+            self.notes = [{"id": "answer-length", "kind": "preference", "text": "Shorter."}]
+
     def stream_chat(self, token: str, thread_id: str, message: str) -> Iterator[dict[str, Any]]:
         self.prompts.append(message)
         yield from TURN[:-1]
         yield {
             "event": "final",
+            "answer_id": ANSWER_ID,
             "message": "Transfers fail because the pool is exhausted [1].",
             "intent": "knowledge",
             "answer": {
@@ -627,6 +663,17 @@ class OperatorApi(FakeApi):
         self.faults = ""
         return self.resilience(token)
 
+    def feedback_summary(self, token: str) -> dict[str, Any]:
+        return {
+            "total": 4,
+            "up": 3,
+            "down": 1,
+            "satisfaction": 0.75,
+            "reasons": {"too_long": 1},
+            "documents": {"POL-OPS-001": 1},
+            "recent_down": [{"question": "What is a SEV1?", "comment": "rambling"}],
+        }
+
     def reset_breakers(self, token: str) -> dict[str, Any]:
         self.resets += 1
         return self.resilience(token)
@@ -661,3 +708,58 @@ def test_an_operator_starts_and_resets_a_drill_from_the_sidebar() -> None:
     next(b for b in at.button if b.label == "Reset").click().run()
     assert api.faults == ""
     assert api.resets == 1
+
+
+# --- feedback and saved notes ----------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("static_app_settings")
+def test_a_thumbs_down_is_sent_and_then_explained() -> None:
+    api = FakeApi()
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.session_state["client_override"] = api
+    at.run()
+    at.button[0].click().run()
+    at.chat_input[0].set_value("Why do transfers fail?").run()
+    at.feedback[0].set_value(0).run()
+    assert not at.exception
+    assert api.rated == [(ANSWER_ID, "down", [], "")]  # counts even without details
+    at.run()
+    assert len(api.rated) == 1  # a re-run does not send it again
+    at.pills[0].set_value(["too_long"])
+    next(b for b in at.button if b.label == "Send details").click().run()
+    assert not at.exception
+    assert api.rated[-1] == (ANSWER_ID, "down", ["too_long"], "")
+    # The sidebar shows the new note at once, not after the next click.
+    assert any(e.label == "What I remember (1)" for e in at.expander)
+
+
+@pytest.mark.usefixtures("static_app_settings")
+def test_saved_notes_are_listed_and_can_be_forgotten() -> None:
+    api = FakeApi()
+    api.notes = [{"id": "a1", "text": "Prefers bullets."}, {"id": "b2", "text": "In cards."}]
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.session_state["client_override"] = api
+    at.run()
+    at.button[0].click().run()
+    assert any(e.label == "What I remember (2)" for e in at.expander)
+    at.button(key="forget-a1").click().run()
+    assert not at.exception
+    assert [n["id"] for n in api.notes] == ["b2"]
+    at.button(key="forget-all").click().run()
+    assert api.notes == []
+    assert any(e.label == "What I remember (0)" for e in at.expander)
+
+
+@pytest.mark.usefixtures("static_app_settings")
+def test_operators_see_what_badly_rated_answers_have_in_common() -> None:
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.session_state["client_override"] = OperatorApi()
+    at.run()
+    at.button[0].click().run()
+    at.toggle(key="show-ratings").set_value(True).run()
+    assert not at.exception
+    assert at.metric[0].value == "75%"
+    captions = " ".join(c.value for c in at.caption)
+    assert "Too long: 1" in captions
+    assert "POL-OPS-001 (1)" in captions

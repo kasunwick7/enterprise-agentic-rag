@@ -10,7 +10,6 @@ checks the draft against its sources and may send it back here once with what to
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
@@ -22,13 +21,17 @@ from bank_assistant.graph.context import AgentContext
 from bank_assistant.graph.events import ActivityKind, emit
 from bank_assistant.graph.prompts import (
     ASSISTANT_NAME,
+    CITATION_MARKER,
     GUARD_FEEDBACK,
+    NOT_REMEMBERING,
+    REMEMBERING,
     RESPONSE_SYSTEM,
     RESPONSE_USER,
     answer_message,
     render_documents,
     render_research,
     render_tool_results,
+    render_user_notes,
     role_limits,
     with_sources,
 )
@@ -39,15 +42,13 @@ from bank_assistant.retrieval.hybrid import Evidence
 from bank_assistant.tools.models import ToolResult
 
 NODE = "response_agent"
-# [2], [1, 3], [T1] and mixed [2, T1]
-_MARKER = re.compile(r"\[(T?\d{1,2}(?:\s*,\s*T?\d{1,2})*)\]")
 
 
 def extract_citations(
     text: str, evidence: Sequence[Evidence], tool_results: Sequence[ToolResult] = ()
 ) -> AnswerInfo:
     used: list[str] = []
-    for match in _MARKER.finditer(text):
+    for match in CITATION_MARKER.finditer(text):
         for item in match.group(1).split(","):
             if (marker := item.strip()) not in used:
                 used.append(marker)
@@ -61,6 +62,9 @@ def extract_citations(
                 )
             else:
                 unknown.append(marker)
+            continue
+        if not marker.isdigit():
+            unknown.append(marker)
             continue
         n = int(marker)
         if 1 <= n <= len(evidence):
@@ -136,7 +140,14 @@ def research_numbers(state: AgentState, evidence: Sequence[Evidence]) -> dict[st
 
 
 class ResponseAgent:
-    def __init__(self, synthesizer: ModelHandle, settings: GraphSettings, bank_name: str) -> None:
+    def __init__(
+        self,
+        synthesizer: ModelHandle,
+        settings: GraphSettings,
+        bank_name: str,
+        remembers: bool = False,  # long-term memory is on
+    ) -> None:
+        self.remembers = remembers
         self._llm = synthesizer.chat()
         self.settings = settings
         self.bank_name = bank_name
@@ -185,7 +196,7 @@ class ResponseAgent:
             unknown_markers=answer.unknown_markers,
         )
         return {
-            "messages": [_stored(text, answer)],
+            "messages": [_stored(text, answer, state.get("run_id"))],
             "answer": answer,
             "previous_evidence": list(evidence),
         }
@@ -208,6 +219,7 @@ class ResponseAgent:
                     user=p.name,
                     role=p.role.value,
                     limits=role_limits(p),
+                    remembering=REMEMBERING if self.remembers else NOT_REMEMBERING,
                     feedback=GUARD_FEEDBACK.format(claims=feedback)
                     if (feedback := state.get("guard_feedback"))
                     else "",
@@ -232,6 +244,7 @@ class ResponseAgent:
                     research=render_research(
                         state.get("research"), research_numbers(state, evidence)
                     ),
+                    user_notes=render_user_notes(state.get("memories", [])),
                     notes=note_text + "\n" if note_text else "",
                     question=latest_question(messages),
                 )
@@ -247,6 +260,8 @@ def render_sources(state: AgentState, evidence: Sequence[Evidence]) -> str:
         f"<documents>\n{render_documents(evidence)}\n</documents>\n"
         f"<tool_results>\n{render_tool_results(state.get('tool_results', []))}\n</tool_results>\n"
         f"{research}"
+        # Not citable, but an answer may mention them ("since you work in the cards team").
+        f"{render_user_notes(state.get('memories', []))}"
     )
 
 
@@ -270,11 +285,11 @@ def fallback_answer(state: AgentState, reason: str) -> AgentState:
     answer = extract_citations(text, evidence, results)
     answer.degraded = True
     answer.notes = [*degradation_notes(state), f"Answer generation failed: {reason}"]
-    return {"messages": [_stored(text, answer)], "answer": answer}
+    return {"messages": [_stored(text, answer, state.get("run_id"))], "answer": answer}
 
 
-def _stored(text: str, answer: AnswerInfo) -> AIMessage:
+def _stored(text: str, answer: AnswerInfo, run_id: str | None) -> AIMessage:
     sources = [
         {"marker": str(c.marker), "doc_id": c.doc_id, "title": c.title} for c in answer.citations
     ] + [{"marker": c.marker, "doc_id": c.tool, "title": c.title} for c in answer.tool_citations]
-    return answer_message(text, sources, NODE)
+    return answer_message(text, sources, NODE, run_id)

@@ -21,12 +21,14 @@ from bank_assistant.config import (
     Settings,
     StructuredOutputMethod,
 )
+from bank_assistant.feedback.service import FeedbackService
 from bank_assistant.graph.builder import GraphDeps, compile_graph
 from bank_assistant.graph.memory import checkpoint_serializer
 from bank_assistant.graph.service import ChatEvent, ChatService, FinalEvent, TokenEvent
 from bank_assistant.knowledge.document_store import DocumentStore
 from bank_assistant.knowledge.models import AccessLevel
 from bank_assistant.llm import LLMFactory
+from bank_assistant.memory.store import UserMemory
 from bank_assistant.resilience.guard import Resilience
 from bank_assistant.retrieval.filters import SearchFilters
 from bank_assistant.retrieval.hybrid import Evidence, RetrievalDiagnostics, RetrievalResult, Scores
@@ -111,6 +113,11 @@ class Harness:
     guard: ScriptedChatModel
     models: dict[str, ScriptedChatModel] = field(default_factory=dict)
 
+    @property
+    def notes(self) -> UserMemory:
+        assert self.service.memory is not None
+        return self.service.memory
+
     async def turn(
         self, text: str, *, principal: Principal | None = None, thread: str = "t1"
     ) -> list[ChatEvent]:
@@ -162,6 +169,8 @@ def make_harness(
     guardrails: GuardrailSettings | None = None,
     resilience: Resilience | None = None,  # breakers and faults (ADR 010)
     fallbacks: dict[ModelSlot, list[str | Exception]] | None = None,  # backup model replies
+    notes: UserMemory | None = None,  # long-term memory; off unless a test passes it
+    feedback: FeedbackService | None = None,
 ) -> Harness:
     settings = base.model_copy(
         update={
@@ -175,6 +184,10 @@ def make_harness(
                     structured_output=StructuredOutputMethod.JSON_PROMPT,
                 ),
                 worker=ModelSpec(
+                    model="google_genai:worker",
+                    structured_output=StructuredOutputMethod.JSON_PROMPT,
+                ),
+                memory=ModelSpec(  # scripted together with the worker
                     model="google_genai:worker",
                     structured_output=StructuredOutputMethod.JSON_PROMPT,
                 ),
@@ -217,11 +230,14 @@ def make_harness(
             tools=tools,
             documents=documents,
             resilience=resilience,
+            memory=notes,
         ),
         checkpointer or InMemorySaver(serde=checkpoint_serializer()),
     )
     return Harness(
-        service=ChatService(compiled, settings, resilience=resilience),
+        service=ChatService(
+            compiled, settings, resilience=resilience, memory=notes, feedback=feedback
+        ),
         router=models["router"],
         synthesizer=models["synthesizer"],
         worker=models["worker"],

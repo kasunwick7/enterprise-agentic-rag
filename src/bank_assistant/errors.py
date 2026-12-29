@@ -81,6 +81,12 @@ class AuthorizationError(AppError):
     default_user_message = "You don't have permission to do that."
 
 
+class NotFoundError(AppError):
+    code = "not_found"
+    http_status = 404
+    default_user_message = "That item does not exist."
+
+
 class ConflictError(AppError):
     code = "conflict"
     http_status = 409
@@ -147,6 +153,13 @@ class RerankerError(DependencyError):
 
 class MCPError(DependencyError):
     code = "mcp_unavailable"
+
+
+class MemoryStoreError(DependencyError):
+    """The store behind long-term memory and feedback failed. A chat turn continues without it."""
+
+    code = "memory_unavailable"
+    default_user_message = "Saved notes and feedback are temporarily unavailable."
 
 
 # --- tools -------------------------------------------------------------------------------------

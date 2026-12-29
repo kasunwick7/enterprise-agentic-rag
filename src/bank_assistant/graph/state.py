@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from bank_assistant.errors import AppError
 from bank_assistant.guardrails.models import InputCheck, OutputCheck, Quarantined
+from bank_assistant.memory.models import Memory
 from bank_assistant.research.models import Finding, ResearchReport, Section
 from bank_assistant.retrieval.filters import SearchFilters
 from bank_assistant.retrieval.hybrid import Evidence
@@ -128,6 +129,8 @@ class AgentState(TypedDict, total=False):
     previous_evidence: list[Evidence]
     # --- reset at the start of every turn ---
     turn: int
+    run_id: str  # trace id of the run writing the answer; becomes the answer message's id
+    memories: list[Memory]  # long-term notes about the user, recalled for this message
     intent: str | None
     plan: list[PlanStep]  # remaining steps
     active_step: PlanStep | None  # the step an agent is executing now
@@ -168,6 +171,7 @@ STATE_TYPES: tuple[type, ...] = (
     InputCheck,
     OutputCheck,
     Quarantined,
+    Memory,
     Evidence,
     SearchFilters,
 )

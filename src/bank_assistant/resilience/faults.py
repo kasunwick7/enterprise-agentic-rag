@@ -46,7 +46,7 @@ ALIASES: dict[str, tuple[str, ...]] = {
         "retrieval.reranker",
     ),
 }
-ROOTS = ("llm", "retrieval", "mcp", "sandbox", "node", "vector_db", "pinecone")
+ROOTS = ("llm", "retrieval", "mcp", "sandbox", "memory", "node", "vector_db", "pinecone")
 
 # What a person can pick in the UI, with what each drill demonstrates.
 CATALOG: dict[str, str] = {
@@ -62,6 +62,7 @@ CATALOG: dict[str, str] = {
     "mcp": "MCP server down: tools unavailable, documents still used",
     "mcp:timeout": "MCP hangs: the tool call times out, the turn continues",
     "sandbox": "Python sandbox fails: the analysis step reports the error",
+    "memory.store": "Memory store down: answers without saved notes, feedback unavailable",
     "node.research_agent": "Research agent crashes: falls back to a direct search",
     "node.tool_agent": "Tool agent crashes: answered from documents",
     "node.supervisor": "Supervisor crashes: answers with whatever was gathered",

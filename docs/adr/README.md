@@ -18,3 +18,4 @@ gets a new ADR that supersedes the old one.
 | 010 | [Streaming, rate limiting and resilience](010-streaming-ratelimit-resilience.md) | Accepted |
 | 011 | [Local infrastructure with Docker Compose](011-local-infrastructure.md) | Accepted |
 | 012 | [Enterprise tools, the analysis sandbox and human approval](012-tools-sandbox-approval.md) | Accepted |
+| 013 | [Feedback loop and evaluation](013-feedback-and-evaluation.md) | Accepted |

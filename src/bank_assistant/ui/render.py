@@ -187,6 +187,16 @@ def activity_panel(panel: ActivityPanel | None) -> None:
         st.error(safe(error), icon=":material/error:")
 
 
+FEEDBACK_REASONS = {
+    "incorrect": "Incorrect",
+    "missing_information": "Something is missing",
+    "wrong_sources": "Wrong sources",
+    "outdated": "Outdated",
+    "too_long": "Too long",
+    "too_short": "Too short",
+}
+
+
 def approval_card(action: dict[str, Any]) -> tuple[bool, bool, str]:
     """The pending action, its exact arguments, and the decision buttons.
 

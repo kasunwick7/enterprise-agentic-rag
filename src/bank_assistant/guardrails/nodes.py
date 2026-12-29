@@ -20,7 +20,7 @@ from langgraph.types import Command
 from bank_assistant.config import GraphSettings, GuardrailSettings
 from bank_assistant.graph.context import AgentContext
 from bank_assistant.graph.events import ActivityKind, emit
-from bank_assistant.graph.prompts import LEAK_MARKERS, answer_message
+from bank_assistant.graph.prompts import CITATION_MARKER, LEAK_MARKERS, answer_message
 from bank_assistant.graph.state import AgentState, AnswerInfo
 from bank_assistant.guardrails.classifier import InputClassifier
 from bank_assistant.guardrails.grounding import GroundingCheck
@@ -88,16 +88,19 @@ def _strongest(signals: Sequence[Signal]) -> InputCategory:
 
 class InputGuard:
     def __init__(
-        self, guard: ModelHandle | None, settings: GuardrailSettings, bank_name: str
+        self,
+        guard: ModelHandle | None,
+        settings: GuardrailSettings,
+        bank_name: str,
+        next_node: str = "supervisor",  # recall_memory when long-term memory is on
     ) -> None:
+        self.next_node = next_node
         self.settings = settings
         self.bank_name = bank_name
         use_model = guard is not None and settings.input_classifier
         self.classifier = InputClassifier(guard, bank_name) if use_model and guard else None
 
-    async def __call__(
-        self, state: AgentState, runtime: Runtime[AgentContext]
-    ) -> Command[Literal["supervisor", "refuse"]]:
+    async def __call__(self, state: AgentState, runtime: Runtime[AgentContext]) -> Command[Any]:
         messages = state.get("messages", [])
         human = next((m for m in reversed(messages) if isinstance(m, HumanMessage)), None)
         text = human.text if human is not None else ""
@@ -112,7 +115,7 @@ class InputGuard:
                 signals=check.signals,
                 category=check.category,
             )
-            return Command(goto="supervisor", update={"input_check": check})
+            return Command(goto=self.next_node, update={"input_check": check})
 
         security = check.category in SECURITY_CATEGORIES
         (log.warning if security else log.info)(
@@ -201,12 +204,13 @@ class Refuse:
             validation=OutputCheck(status="blocked", issues=["The request was not answered."])
         )
         emit(ActivityKind.RESPONSE, REFUSE_NODE, "Refusal sent", "completed")
-        return {"messages": [answer_message(text, [], REFUSE_NODE)], "answer": answer}
+        return {
+            "messages": [answer_message(text, [], REFUSE_NODE, state.get("run_id"))],
+            "answer": answer,
+        }
 
 
 # --- output ----------------------------------------------------------------------------------
-
-_MARKER = re.compile(r"\[(T?\d{1,2}(?:\s*,\s*T?\d{1,2})*)\]")
 
 
 def drop_markers(text: str, unknown: Sequence[str]) -> str:
@@ -218,7 +222,7 @@ def drop_markers(text: str, unknown: Sequence[str]) -> str:
         kept = [p.strip() for p in m.group(1).split(",") if p.strip() not in bad]
         return f"[{', '.join(kept)}]" if kept else ""
 
-    return re.sub(r" +([.,;:])", r"\1", _MARKER.sub(fix, text))
+    return re.sub(r" +([.,;:])", r"\1", CITATION_MARKER.sub(fix, text))
 
 
 class OutputGuard:
@@ -237,9 +241,7 @@ class OutputGuard:
         use_model = guard is not None and settings.grounding_check
         self.grounding = GroundingCheck(guard) if use_model and guard else None
 
-    async def __call__(
-        self, state: AgentState, runtime: Runtime[AgentContext]
-    ) -> Command[Literal["response_agent", "__end__", "summarize_memory"]]:
+    async def __call__(self, state: AgentState, runtime: Runtime[AgentContext]) -> Command[Any]:
         # Imported here: response_agent imports this package's screening helpers.
         from bank_assistant.graph.response_agent import (
             answer_evidence,

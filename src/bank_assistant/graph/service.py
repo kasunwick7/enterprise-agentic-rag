@@ -27,6 +27,7 @@ from typing import Any, Literal, cast
 
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.runnables import RunnableConfig
+from langchain_core.utils.uuid import uuid7
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
@@ -39,8 +40,11 @@ from bank_assistant.errors import (
     ConflictError,
     DependencyError,
     InvalidRequestError,
+    NotFoundError,
     RateLimitExceededError,
 )
+from bank_assistant.feedback.models import AnswerRecord
+from bank_assistant.feedback.service import FeedbackService
 from bank_assistant.graph.builder import AgentGraph
 from bank_assistant.graph.context import AgentContext
 from bank_assistant.graph.events import ActivityEvent, ActivityKind
@@ -51,6 +55,7 @@ from bank_assistant.guardrails.text import normalize
 from bank_assistant.limits.locks import LocalTurnLocks, TurnLocks
 from bank_assistant.limits.ratelimit import Decision, MemoryRateLimiter, RateLimiter
 from bank_assistant.logging_setup import bind_context, clear_context, get_logger
+from bank_assistant.memory.store import UserMemory
 from bank_assistant.resilience import deadline
 from bank_assistant.resilience.guard import Resilience
 from bank_assistant.tools.models import PendingAction, ToolResult
@@ -71,6 +76,7 @@ class FinalEvent(BaseModel):
     type: Literal["final"] = "final"
     thread_id: str
     request_id: str
+    answer_id: str | None = None  # what feedback refers to; also the trace id
     message: str
     intent: str | None = None
     answer: AnswerInfo = Field(default_factory=AnswerInfo)
@@ -122,6 +128,8 @@ NODE_LABELS = {
     "refuse": "Refusal",
     "output_guard": "Output guard",
     "summarize_memory": "Summarise memory",
+    "recall_memory": "Recall saved notes",
+    "save_memory": "Update saved notes",
 }
 # Nodes of the research subgraph (research/graph.py), shown nested under the research agent.
 RESEARCH_LABELS = {
@@ -146,7 +154,11 @@ class ChatService:
         rate_limiter: RateLimiter | None = None,
         clock: Callable[[], dt.datetime] | None = None,
         resilience: Resilience | None = None,
+        memory: UserMemory | None = None,
+        feedback: FeedbackService | None = None,
     ) -> None:
+        self.memory = memory  # long-term notes; None when switched off
+        self.feedback = feedback
         self.graph = graph
         self.settings = settings
         self.health_checks = dict(health_checks or {})
@@ -214,8 +226,11 @@ class ChatService:
             raise RateLimitExceededError(decision.retry_after_s, f"user {principal.user_id}")
         return decision
 
-    def _config(self, principal: Principal, thread_id: str, request_id: str) -> RunnableConfig:
+    def _config(
+        self, principal: Principal, thread_id: str, request_id: str, run_id: uuid.UUID
+    ) -> RunnableConfig:
         return {
+            "run_id": run_id,
             "configurable": {"thread_id": scoped_thread_id(principal, thread_id)},
             "recursion_limit": self.settings.graph.recursion_limit,
             "run_name": "chat_turn",
@@ -311,8 +326,9 @@ class ChatService:
         request_id = request_id or uuid.uuid4().hex[:16]
         scoped = scoped_thread_id(principal, thread_id)
         async with self.turn_locks.hold(scoped):
-            config = self._config(principal, thread_id, request_id)
-            context = AgentContext(principal=principal, request_id=request_id)
+            run_id = uuid7()  # ours, not the client's request id: trace ids must be unique
+            config = self._config(principal, thread_id, request_id, run_id)
+            context = AgentContext(principal=principal, request_id=request_id, run_id=str(run_id))
             bind_context(request_id=request_id, user_id=principal.user_id, thread_id=thread_id)
             log.info("turn_started", resume=isinstance(graph_input, Command))
             started: dict[str, float] = {}
@@ -421,8 +437,41 @@ class ChatService:
                 out.append({"role": "user", "content": m.text})
             elif isinstance(m, AIMessage):
                 sources = m.additional_kwargs.get("sources", [])
-                out.append({"role": "assistant", "content": m.text, "sources": sources})
+                out.append({"role": "assistant", "content": m.text, "sources": sources, "id": m.id})
         return out
+
+    async def find_answer(
+        self, principal: Principal, thread_id: str, answer_id: str
+    ) -> AnswerRecord:
+        """The answer a user wants to rate, looked up in *their* conversation.
+
+        Only the id comes from the client: the question, answer and sources are read from the
+        checkpoint, so nobody can file feedback about an answer they never got or make one up.
+        """
+        config: RunnableConfig = {
+            "configurable": {"thread_id": scoped_thread_id(principal, thread_id)}
+        }
+        values = (await self.graph.aget_state(config)).values
+        messages = values.get("messages", [])
+        for i, m in enumerate(messages):
+            if not isinstance(m, AIMessage) or m.id != answer_id:
+                continue
+            asked = next((q for q in reversed(messages[:i]) if isinstance(q, HumanMessage)), None)
+            latest = i == len(messages) - 1  # diagnostics in the state belong to the last turn
+            answer = values.get("answer") if latest else None
+            sources = m.additional_kwargs.get("sources", [])
+            return AnswerRecord(
+                answer_id=answer_id,
+                question=asked.text if asked else "",
+                answer=m.text,
+                doc_ids=list(dict.fromkeys(str(s["doc_id"]) for s in sources)),
+                intent=values.get("intent") if latest else None,
+                degraded=answer.degraded if answer is not None else None,
+            )
+        raise NotFoundError(
+            f"no answer {answer_id} in thread {thread_id}",
+            user_message="That answer is no longer part of this conversation.",
+        )
 
     async def delete_thread(self, principal: Principal, thread_id: str) -> None:
         """Forget a conversation: every checkpoint of this user's thread is deleted."""
@@ -509,6 +558,7 @@ def _final_event(values: dict[str, Any], thread_id: str, request_id: str) -> Fin
     return FinalEvent(
         thread_id=thread_id,
         request_id=request_id,
+        answer_id=last.id if last else None,
         message=last.text if last else "",
         intent=values.get("intent"),
         answer=values.get("answer") or AnswerInfo(),

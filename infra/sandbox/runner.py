@@ -14,16 +14,61 @@ import sys
 import traceback
 
 ALLOWED_MODULES = {
-    "math", "statistics", "json", "datetime", "collections", "itertools", "functools",
-    "re", "decimal", "fractions", "pandas", "numpy",
+    "math",
+    "statistics",
+    "json",
+    "datetime",
+    "collections",
+    "itertools",
+    "functools",
+    "re",
+    "decimal",
+    "fractions",
+    "pandas",
+    "numpy",
 }
 SAFE_BUILTINS = {
     name: getattr(builtins, name)
-    for name in (
-        "abs all any bool dict divmod enumerate filter float format frozenset int isinstance "
-        "len list map max min next pow print range repr reversed round set slice sorted str "
-        "sum tuple zip ValueError TypeError KeyError IndexError ZeroDivisionError Exception"
-    ).split()
+    for name in [
+        "abs",
+        "all",
+        "any",
+        "bool",
+        "dict",
+        "divmod",
+        "enumerate",
+        "filter",
+        "float",
+        "format",
+        "frozenset",
+        "int",
+        "isinstance",
+        "len",
+        "list",
+        "map",
+        "max",
+        "min",
+        "next",
+        "pow",
+        "print",
+        "range",
+        "repr",
+        "reversed",
+        "round",
+        "set",
+        "slice",
+        "sorted",
+        "str",
+        "sum",
+        "tuple",
+        "zip",
+        "ValueError",
+        "TypeError",
+        "KeyError",
+        "IndexError",
+        "ZeroDivisionError",
+        "Exception",
+    ]
 }
 
 
@@ -41,7 +86,7 @@ def main() -> None:
         with contextlib.redirect_stdout(out):
             exec(compile(request["code"], "<analysis>", "exec"), scope)  # noqa: S102
         result = {"ok": True, "stdout": out.getvalue()}
-    except Exception as exc:  # noqa: BLE001 - report any failure of the user code
+    except Exception as exc:
         tb = traceback.format_exception_only(type(exc), exc)[-1].strip()
         result = {"ok": False, "stdout": out.getvalue(), "error": tb}
     sys.stdout.write(json.dumps(result))

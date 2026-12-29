@@ -3,13 +3,16 @@
     START → begin_turn → input_guard ─(refused)─▶ refuse ─────────────────────┐
                              │                                                  │
                              ▼                                                  │
+                       recall_memory (long-term notes about the user)           │
+                             │                                                  │
+                             ▼                                                  │
                          supervisor ⇄ retrieval_agent                           │
                              │   ⇅ research_agent (a recursive subgraph, ADR 006)
                              │   ⇅                                              │
                              │  tool_agent ──(write requested)──▶ approval ──▶ supervisor
                              ▼                                (pauses for a person)
                        response_agent ⇄ output_guard (rewrite once if ungrounded)
-                                             └──▶ [summarize_memory] → END ◀────┘
+                                             └──▶ [save_memory] → [summarize_memory] → END ◀─┘
 
 Guardrails (ADR 009) are on unless ``guardrails.enabled`` is false; without them begin_turn
 goes straight to the supervisor and response_agent straight to the end.
@@ -29,6 +32,8 @@ whether the user gets one:
     output_guard crashes      → the draft is kept, marked unverified
     time budget used up       → steps before the answer are skipped or stopped (TurnBudgetError)
                                 and handled like a failure of that step, so the answer still runs
+    recall_memory crashes     → the turn runs as it would for a new user
+    save_memory crashes       → nothing is remembered from this turn; the answer is unaffected
     summarize_memory crashes  → turn ends normally; summarisation retries next turn
 """
 
@@ -64,6 +69,8 @@ from bank_assistant.guardrails.nodes import (
 from bank_assistant.knowledge.document_store import DocumentStore
 from bank_assistant.llm import LLMFactory
 from bank_assistant.logging_setup import get_logger
+from bank_assistant.memory.nodes import RECALL_NODE, SAVE_NODE, RecallMemory, SaveMemory
+from bank_assistant.memory.store import UserMemory
 from bank_assistant.research.agent import ResearchAgent
 from bank_assistant.resilience import is_transient
 from bank_assistant.resilience.guard import Resilience, resilient_node
@@ -82,6 +89,7 @@ class GraphDeps:
     tools: ToolExecutor | None = None
     documents: DocumentStore | None = None  # parsed corpus, for the research agent
     resilience: Resilience | None = None  # breakers and faults (ADR 010)
+    memory: UserMemory | None = None  # long-term memory (ADR 007); None switches it off
 
 
 def _retry_transient(exc: Exception) -> bool:
@@ -111,11 +119,24 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
     retrieval = RetrievalAgent(
         deps.retriever, s.retrieval.top_k, screen=guards and s.guardrails.screen_content
     )
-    response = ResponseAgent(deps.llm.for_slot(ModelSlot.SYNTHESIZER), g, s.bank_name)
+    response = ResponseAgent(
+        deps.llm.for_slot(ModelSlot.SYNTHESIZER), g, s.bank_name, remembers=deps.memory is not None
+    )
     summarizer = Summarizer(deps.llm.for_slot(ModelSlot.WORKER), s.memory)
+    saver = (
+        SaveMemory(deps.llm.for_slot(ModelSlot.MEMORY), deps.memory)
+        if deps.memory is not None
+        else None
+    )
+    # Where a turn that passed the input checks starts, and where an answered one goes.
+    first = RECALL_NODE if deps.memory is not None else "supervisor"
+    endings = ("summarize_memory", END) + ((SAVE_NODE,) if saver is not None else ())
+
+    def after_save(state: AgentState) -> str:
+        return "summarize_memory" if summarizer.needed(state) else END
 
     def after_response(state: AgentState) -> str:
-        return "summarize_memory" if summarizer.needed(state) else END
+        return SAVE_NODE if saver is not None and saver.needed(state) else after_save(state)
 
     # --- error handlers: record, then route somewhere safe -------------------------------------
     def supervisor_failed(
@@ -165,6 +186,12 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
         return Command(
             goto=after_response(state), update={**_failed(OUTPUT_NODE, error), "answer": answer}
         )
+
+    def recall_failed(state: AgentState, error: NodeError) -> Command[Literal["supervisor"]]:
+        return Command(goto="supervisor", update=_failed(RECALL_NODE, error))
+
+    def save_failed(state: AgentState, error: NodeError) -> Command[str]:
+        return Command(goto=after_save(state), update=_failed(SAVE_NODE, error))
 
     def summary_failed(state: AgentState, error: NodeError) -> Command[str]:
         return Command(goto=END, update=_failed("summarize_memory", error))
@@ -258,14 +285,25 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
         error_handler=summary_failed,
     )
 
+    if deps.memory is not None and saver is not None:
+        # Capped like search: a slow memory store may not eat into the answer's time.
+        builder.add_node(
+            RECALL_NODE,
+            node(RECALL_NODE, RecallMemory(deps.memory), before_answer),
+            error_handler=recall_failed,
+        )
+        builder.add_edge(RECALL_NODE, "supervisor")
+        builder.add_node(SAVE_NODE, node(SAVE_NODE, saver, 0.0), error_handler=save_failed)
+        builder.add_conditional_edges(SAVE_NODE, after_save, ["summarize_memory", END])
+
     builder.add_edge(START, "begin_turn")
     builder.add_edge("retrieval_agent", "supervisor")
     if guards:
         guard_model = deps.llm.for_slot(ModelSlot.GUARD)
         builder.add_node(
             INPUT_NODE,
-            node(INPUT_NODE, InputGuard(guard_model, s.guardrails, s.bank_name), None),
-            destinations=("supervisor", REFUSE_NODE),
+            node(INPUT_NODE, InputGuard(guard_model, s.guardrails, s.bank_name, first), None),
+            destinations=(first, REFUSE_NODE),
             error_handler=input_guard_failed,
         )
         builder.add_node(REFUSE_NODE, Refuse(s.bank_name))
@@ -277,15 +315,15 @@ def build_graph(deps: GraphDeps) -> StateGraph[AgentState, AgentContext, AgentSt
                 OutputGuard(guard_model, s.guardrails, g, s.bank_name, after_response),
                 0.0,
             ),
-            destinations=("response_agent", "summarize_memory", END),
+            destinations=("response_agent", *endings),
             error_handler=output_guard_failed,
         )
         builder.add_edge("begin_turn", INPUT_NODE)
-        builder.add_conditional_edges(REFUSE_NODE, after_response, ["summarize_memory", END])
+        builder.add_conditional_edges(REFUSE_NODE, after_response, list(endings))
         builder.add_edge("response_agent", OUTPUT_NODE)
     else:
-        builder.add_edge("begin_turn", "supervisor")
-        builder.add_conditional_edges("response_agent", after_response, ["summarize_memory", END])
+        builder.add_edge("begin_turn", first)
+        builder.add_conditional_edges("response_agent", after_response, list(endings))
     builder.add_edge("summarize_memory", END)
     return builder
 

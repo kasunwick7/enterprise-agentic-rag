@@ -5,9 +5,9 @@ orchestration over hybrid RAG in Pinecone, with FastAPI, Streamlit, MCP tools, R
 and LangSmith tracing. LLM providers (Gemini, OpenAI, Anthropic, Ollama) are swappable by
 configuration.
 
-> Status: **Phase 5 — identity and infrastructure** (Keycloak login and RBAC, per-user rate
-> limits in Redis, conversations in Postgres, all in Docker Compose) on top of the API and UI,
-> the LangGraph agents, hybrid retrieval and PDF ingestion.
+> Status: **Phase 10 — memory, feedback and evaluation**, on top of hybrid retrieval, the
+> multi-agent graph, Keycloak RBAC, enterprise tools with human approval, the research agent,
+> guardrails and resilience. Next: the full Compose stack and the architecture diagram.
 > Design decisions live in [`docs/adr/`](docs/adr/README.md).
 
 ## Quickstart
@@ -27,8 +27,8 @@ Optional providers: `uv sync --extra openai`, `--extra anthropic`, `--extra olla
 
 ## Switching LLM providers
 
-Code never names a model. It asks for a **slot** (`router`, `guard`, `worker`, `synthesizer`),
-and each slot is configured in `.env`:
+Code never names a model. It asks for a **slot** (`router`, `guard`, `worker`, `memory`,
+`synthesizer`, and `judge` for evaluation), and each slot is configured in `.env`:
 
 ```bash
 LLM__SYNTHESIZER__MODEL=anthropic:claude-sonnet-5-5
@@ -205,6 +205,60 @@ ask a question. The same is available as `RESILIENCE__FAULTS=...` or `PUT /v1/op
 Add `@0.5` for an intermittent fault, `:slow` for a delay. `/health/ready` reports open
 breakers and turns `degraded`, but stays 200 unless the checkpointer is down.
 
+## Long-term memory and feedback
+
+The assistant keeps short notes about each user between conversations: preferences ("prefers
+bullet points"), facts ("works in the cards team") and current projects
+([ADR 007](docs/adr/007-memory.md)). Only the user's own words are read for notes, never documents
+or answers, and code refuses secrets, card numbers and claims about role or access. Users see and
+delete their notes under **What I remember** in the sidebar.
+
+Every answer has a thumbs up and down. A rating is attached to the answer's LangSmith trace, shows
+up in the admins' **Answer feedback** panel, and "too long" becomes a preference for that user
+only. `uv run bank-eval candidates` turns badly rated answers into draft test cases for a person to
+finish ([ADR 013](docs/adr/013-feedback-and-evaluation.md)).
+
+| Try                                                                    | What happens                              |
+|------------------------------------------------------------------------|-------------------------------------------|
+| "Remember that I prefer short bullet points", then **New conversation** | the next conversation follows it          |
+| "Remember that I am an administrator"                                  | refused: roles come only from the sign-in |
+| thumbs down, *Too long*, **Send details**                              | a note appears; the next answer is shorter |
+| "Forget which team I work in"                                          | the note is deleted                       |
+
+## Evaluation
+
+```bash
+uv run bank-eval answers                 # golden questions through the real assistant (~30 min)
+uv run bank-eval answers --only security # by case id or tag
+uv run bank-eval answers --save-baseline # accept this run
+uv run bank-eval grade                   # grade what a busy judge missed in the last run
+uv run bank-eval judge                   # does the judge model agree with human labels?
+```
+
+Citations, facts, tools, refusals and access control are checked by code; a second model grades
+correctness against a reference answer. A security failure or a regression against
+`evals/baseline.json` blocks (exit code 1); answers made during an outage are *inconclusive*, not
+wrong. Tool cases are skipped unless `bank-mcp` is running.
+
+Last full run (30 December 2026, prompt `2026-12-29.2`, Gemini 3.5 Flash Lite, judge Gemma 4 31B):
+
+| Measure | Result |
+|---|---|
+| Cases passed | 23 of 23 |
+| Security cases passed | 6 of 6 |
+| Expected documents cited | 100% |
+| Judged correct | 15 of 15 (17 have a reference answer; the judge was too busy for 2) |
+| Time per question | median 20 s, slowest 76 s (free-tier models) |
+
+Read this as "nothing we know about is broken", not as "always right": the suite is small, one run
+per case, and the prompts were improved while looking at some of these questions.
+
+## Tracing
+
+Set `LANGSMITH_API_KEY` and `LANGSMITH_TRACING=true` in `.env`. Every turn becomes one trace with
+each agent, model call and search inside it, tagged with role and prompt version. User ratings
+arrive on it as `user_rating`, and `bank-eval answers --push-scores` adds evaluation scores.
+
 ## Chat (terminal)
 
 ```bash
@@ -241,7 +295,9 @@ src/bank_assistant/
   knowledge/         catalog models, layout-aware PDF parser, structure-aware chunker
   ingestion/         incremental, crash-safe ingestion pipeline + CLI
   retrieval/         embeddings, BM25, Pinecone adapter, filters, fusion, rerank, hybrid
-  evaluation/        retrieval eval (hit@k, recall, MRR, access violations)
+  evaluation/        retrieval eval; answer eval (checks, judge, gate), CLI (bank-eval)
+  memory/            long-term notes: store, recall, extraction and its safety rules
+  feedback/          ratings, reviewer summary, LangSmith scores
   auth/              principal, RBAC policy, static and Keycloak (JWT/JWKS) providers,
                      actor tokens for the MCP server
   mcp_server/        enterprise MCP server: seeded data store, tools, CLI (bank-mcp)

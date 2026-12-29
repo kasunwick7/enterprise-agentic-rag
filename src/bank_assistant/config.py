@@ -33,8 +33,10 @@ class ModelSlot(StrEnum):
 
     ROUTER = "router"  # supervisor: intent + routing; fast, structured output
     GUARD = "guard"  # safety classification and grounding checks; fast, cheap
-    WORKER = "worker"  # RLM batch analysis, summaries, memory extraction; cheap, parallel
+    WORKER = "worker"  # RLM batch analysis, summaries, tool calls; cheap, parallel
+    MEMORY = "memory"  # what to note about the user; small structured calls after the answer
     SYNTHESIZER = "synthesizer"  # the final user-facing answer; best quality
+    JUDGE = "judge"  # grades answers in the evaluation suite; never used in a chat turn
 
 
 class StructuredOutputMethod(StrEnum):
@@ -67,6 +69,14 @@ class ModelSpec(BaseModel):
             raise ValueError("model must look like '<provider>:<model-name>'")
         return value.strip()
 
+    @model_validator(mode="after")
+    def _deadline_the_provider_accepts(self) -> ModelSpec:
+        # The Gemini API answers 400 to every call with a shorter deadline. Better to refuse the
+        # setting at startup than to lose one feature quietly.
+        if self.provider == "google_genai" and self.timeout_s < 10:
+            raise ValueError("Gemini requires timeout_s of at least 10")
+        return self
+
     @property
     def provider(self) -> str:
         return self.model.partition(":")[0]
@@ -87,10 +97,22 @@ class LLMSettings(BaseModel):
     # once rather than retrying: a 429 goes straight to Gemma, whose free quota is separate.
     guard: ModelSpec = ModelSpec(model=_FLASH_LITE, timeout_s=10.0, max_retries=0)
     worker: ModelSpec = ModelSpec(model=_FLASH_LITE)
+    # Apart from the worker because it can have a backup: the worker calls tools, which Gemma
+    # does unreliably, while this only needs JSON. Fails over at once, like the guard.
+    memory: ModelSpec = ModelSpec(model=_FLASH_LITE, timeout_s=10.0, max_retries=0)
     # Flash-Lite writes the answer: measured 1-6 s per answer vs ~32 s for Gemma 4 31B, which
     # also failed with 503/504 in 2 of 3 live turns (ADR 003). Gemma is the fallback: its free
     # quota is separate, so it covers Flash-Lite rate limits.
     synthesizer: ModelSpec = ModelSpec(model=_FLASH_LITE, timeout_s=45.0)
+    # A different model from the one being graded: models rate their own style too kindly. It
+    # runs offline, so Gemma's slowness does not matter and chat quota is not spent on it.
+    judge: ModelSpec = ModelSpec(
+        model=_GEMMA,
+        temperature=0.0,
+        timeout_s=90.0,
+        max_retries=0,  # the judge does its own, slower backoff
+        structured_output=StructuredOutputMethod.JSON_PROMPT,
+    )
     # Tried in order when the slot's primary model fails.
     fallbacks: dict[ModelSlot, list[ModelSpec]] = Field(
         default_factory=lambda: {
@@ -105,6 +127,15 @@ class LLMSettings(BaseModel):
                 )
             ],
             ModelSlot.GUARD: [
+                ModelSpec(
+                    model=_GEMMA,
+                    temperature=0.0,
+                    timeout_s=12.0,
+                    max_retries=0,
+                    structured_output=StructuredOutputMethod.JSON_PROMPT,
+                )
+            ],
+            ModelSlot.MEMORY: [
                 ModelSpec(
                     model=_GEMMA,
                     temperature=0.0,
@@ -281,14 +312,31 @@ class GuardrailSettings(BaseModel):
     timeout_s: float = Field(default=20.0, gt=0)
 
 
+class LongTermMemorySettings(BaseModel):
+    """Notes about a user, kept between conversations (ADR 007)."""
+
+    enabled: bool = True
+    recall_k: int = Field(default=5, ge=0, le=20)  # facts and projects shown per turn
+    max_preferences: int = Field(default=5, ge=0, le=20)  # always shown
+    max_items: int = Field(default=100, ge=1, le=1000)  # per user; the oldest are dropped
+    max_changes_per_turn: int = Field(default=3, ge=1, le=10)
+    # Memory is a nicety: it may never hold up a turn for long.
+    recall_timeout_s: float = Field(default=5.0, gt=0)
+    save_timeout_s: float = Field(default=25.0, gt=0)  # both models get a try
+
+
 class MemorySettings(BaseModel):
-    """Conversation memory (ADR 007)."""
+    """Conversation memory and the long-term store (ADR 007)."""
 
     checkpointer: Literal["memory", "sqlite", "postgres"] = "sqlite"
     sqlite_path: Path = Path("data/state/checkpoints.sqlite")
     # postgresql://user:password@host:5432/db (set by `bank-dev-setup` in infra/.env)
     postgres_url: SecretStr | None = None
     postgres_pool_size: int = Field(default=10, gt=0, le=100)
+    # Long-term memory and feedback use the same backend as the checkpointer.
+    store_path: Path = Path("data/state/memory.sqlite")
+    store_pool_size: int = Field(default=5, gt=0, le=100)
+    long_term: LongTermMemorySettings = LongTermMemorySettings()
     # Summarise older turns once the conversation exceeds this many (estimated) tokens.
     summarize_after_tokens: int = Field(default=3000, gt=200)
     keep_recent_messages: int = Field(default=4, ge=2)

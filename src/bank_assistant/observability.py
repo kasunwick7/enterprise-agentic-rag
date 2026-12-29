@@ -13,11 +13,21 @@ traces can be filtered per user or per prompt release.
 from __future__ import annotations
 
 import os
+from typing import Any
 
 from bank_assistant.config import Settings
 from bank_assistant.logging_setup import get_logger
 
 log = get_logger(__name__)
+
+
+def tracing_client(settings: Settings) -> Any | None:
+    """A LangSmith client for attaching scores to traces, or None while tracing is off."""
+    if not settings.langsmith_tracing or settings.langsmith_api_key is None:
+        return None
+    from langsmith import Client
+
+    return Client(api_key=settings.langsmith_api_key.get_secret_value())
 
 
 def configure_tracing(settings: Settings) -> bool:

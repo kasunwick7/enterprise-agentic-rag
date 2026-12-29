@@ -19,6 +19,8 @@ NODE_LABELS = {
     "approval": "Human approval",
     "response_agent": "Response agent",
     "summarize_memory": "Memory summary",
+    "recall_memory": "Recall saved notes",
+    "save_memory": "Update saved notes",
     "input_guard": "Input guard",
     "refuse": "Refusal",
     "output_guard": "Output guard",

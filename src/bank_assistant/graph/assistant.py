@@ -6,6 +6,8 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
 from bank_assistant.config import Settings
+from bank_assistant.errors import MemoryStoreError
+from bank_assistant.feedback.service import FeedbackService, langsmith_scorer
 from bank_assistant.graph.builder import GraphDeps, compile_graph
 from bank_assistant.graph.memory import open_checkpointer
 from bank_assistant.graph.service import ChatService, HealthCheck
@@ -20,10 +22,12 @@ from bank_assistant.limits.ratelimit import (
 from bank_assistant.limits.redis_client import open_redis
 from bank_assistant.llm import LLMFactory
 from bank_assistant.logging_setup import get_logger
-from bank_assistant.observability import configure_tracing
+from bank_assistant.memory.store import UserMemory, open_store, store_embeddings
+from bank_assistant.observability import configure_tracing, tracing_client
 from bank_assistant.resilience.breaker import BreakerBoard
 from bank_assistant.resilience.faults import FaultInjector
 from bank_assistant.resilience.guard import Resilience
+from bank_assistant.retrieval.embeddings import build_embedder
 from bank_assistant.retrieval.factory import build_retriever, open_indexes
 from bank_assistant.tools.executor import ToolExecutor
 from bank_assistant.tools.mcp_client import McpToolSource
@@ -81,16 +85,47 @@ async def open_assistant(settings: Settings) -> AsyncIterator[ChatService]:
     async with AsyncExitStack() as stack:
         indexes = await stack.enter_async_context(open_indexes(settings))
         saver = await stack.enter_async_context(open_checkpointer(settings.memory))
+        embedder = build_embedder(settings)
+        long_term = settings.memory.long_term
+        store = await stack.enter_async_context(
+            open_store(
+                settings.memory,
+                store_embeddings(embedder, resilience, long_term.recall_timeout_s)
+                if long_term.enabled
+                else None,
+                settings.embedding.dimensions,
+            )
+        )
+        store_dep = resilience.dependency(
+            "memory.store",
+            MemoryStoreError,
+            timeout_s=long_term.recall_timeout_s,
+            label="memory store",
+        )
+        memory = UserMemory(store, settings.memory, store_dep) if long_term.enabled else None
+        langsmith = tracing_client(settings)
+        feedback = FeedbackService(
+            store,
+            dep=store_dep,
+            memory=memory,
+            score_trace=(
+                langsmith_scorer(langsmith, settings.langsmith_project)
+                if langsmith is not None
+                else None
+            ),
+        )
         checks: dict[str, HealthCheck] = {
             "checkpointer": lambda: saver.aget_tuple({"configurable": {"thread_id": "health"}}),
+            "memory_store": lambda: store.aget(("health",), "ping"),
         }
         deps = GraphDeps(
             settings=settings,
             llm=llm,
-            retriever=build_retriever(settings, indexes, resilience=resilience),
+            retriever=build_retriever(settings, indexes, embedder=embedder, resilience=resilience),
             tools=build_tools(settings, checks, resilience),
             documents=JsonDocumentStore(settings.ingestion.documents_dir),
             resilience=resilience,
+            memory=memory,
         )
         if indexes.dense is not None:
             checks["vector_store"] = indexes.dense.namespace_counts
@@ -114,4 +149,6 @@ async def open_assistant(settings: Settings) -> AsyncIterator[ChatService]:
             turn_locks=turn_locks,
             rate_limiter=rate_limiter,
             resilience=resilience,
+            memory=memory,
+            feedback=feedback,
         )

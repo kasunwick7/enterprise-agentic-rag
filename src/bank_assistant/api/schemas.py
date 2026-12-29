@@ -6,7 +6,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from bank_assistant.feedback.models import MAX_COMMENT_CHARS, Rating, Reason
 from bank_assistant.graph.service import MAX_MESSAGE_CHARS
+from bank_assistant.memory.models import Memory
 from bank_assistant.tools.models import PendingAction
 
 THREAD_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
@@ -43,12 +45,36 @@ class MessageOut(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     sources: list[dict[str, Any]] = Field(default_factory=list)
+    id: str | None = None  # assistant messages: the answer id that feedback refers to
 
 
 class ThreadMessages(BaseModel):
     thread_id: str
     messages: list[MessageOut]
     pending_action: PendingAction | None = None  # set when the conversation waits for approval
+
+
+class FeedbackRequest(BaseModel):
+    """A rating. The answer itself is read from the conversation, not from the client."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    thread_id: str = Field(pattern=THREAD_ID_PATTERN)
+    answer_id: str = Field(pattern=r"^[0-9a-f-]{36}$")
+    rating: Rating
+    reasons: list[Reason] = Field(default_factory=list, max_length=6)
+    comment: str = Field(default="", max_length=MAX_COMMENT_CHARS)
+
+
+class FeedbackResponse(BaseModel):
+    answer_id: str
+    rating: Rating
+    reasons: list[Reason]
+
+
+class MemoryList(BaseModel):
+    enabled: bool
+    memories: list[Memory]
 
 
 class HealthResponse(BaseModel):

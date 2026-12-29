@@ -107,6 +107,40 @@ class ApiClient:
         body: dict[str, Any] = self._request("POST", "/v1/ops/breakers/reset", token).json()
         return body
 
+    # --- feedback and saved notes --------------------------------------------------------------
+
+    def rate(
+        self,
+        token: str,
+        thread_id: str,
+        answer_id: str,
+        rating: str,
+        reasons: list[str] | None = None,
+        comment: str = "",
+    ) -> None:
+        payload = {
+            "thread_id": thread_id,
+            "answer_id": answer_id,
+            "rating": rating,
+            "reasons": reasons or [],
+            "comment": comment,
+        }
+        self._request("POST", "/v1/feedback", token, json=payload)
+
+    def feedback_summary(self, token: str) -> dict[str, Any]:
+        body: dict[str, Any] = self._request("GET", "/v1/ops/feedback", token).json()
+        return body
+
+    def memories(self, token: str) -> dict[str, Any]:
+        """``{"enabled": bool, "memories": [...]}``."""
+        body: dict[str, Any] = self._request("GET", "/v1/memories", token).json()
+        return body
+
+    def forget(self, token: str, memory_id: str | None = None) -> None:
+        """Forget one note, or everything when no id is given."""
+        path = f"/v1/memories/{memory_id}" if memory_id else "/v1/memories"
+        self._request("DELETE", path, token)
+
     def delete_thread(self, token: str, thread_id: str) -> None:
         self._request("DELETE", f"/v1/threads/{thread_id}", token)
 
@@ -130,6 +164,10 @@ class ApiClient:
                     source.response.read()
                     raise ApiError.from_response(source.response)
                 for sse in source.iter_sse():
+                    if not sse.data:
+                        # A keep-alive comment (sent when a step is silent for 15 s). It has no
+                        # data, but httpx-sse reports it as an event once ids are in use.
+                        continue
                     yield {"event": sse.event, **sse.json()}
         except httpx.HTTPError as exc:
             raise ApiError(0, "api_unreachable", "Lost connection to the assistant.", True) from exc

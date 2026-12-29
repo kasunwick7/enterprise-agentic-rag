@@ -16,8 +16,10 @@ from bank_assistant.api.deps import require
 from bank_assistant.auth.principal import Permission, Principal, Role
 from bank_assistant.config import BucketSpec, RateLimitSettings, Settings
 from bank_assistant.errors import AuthorizationError
+from bank_assistant.feedback.service import FeedbackService
 from bank_assistant.graph.service import ChatService
 from tests.unit.graph.harness import FakeRetriever, Harness, ev, make_harness, plan
+from tests.unit.memory.support import user_memory
 
 VIEWER = {"Authorization": "Bearer dev-token-mei"}
 ANALYST = {"Authorization": "Bearer dev-token-ruwan"}
@@ -395,3 +397,64 @@ def test_prod_settings_reject_faults() -> None:
         )
     with pytest.raises(ValidationError, match="unknown fault target"):
         ResilienceSettings(faults="nope")
+
+
+# --- feedback and long-term memory -------------------------------------------------------------
+
+
+def remembering_harness(settings: Settings) -> Harness:
+    notes = user_memory()
+    return make_harness(
+        settings,
+        router=[plan("knowledge", "salary day")],
+        synthesizer=["Pool exhaustion [1]."],
+        retriever=FakeRetriever(default=[ev("INC-2026-0004")]),
+        notes=notes,
+        feedback=FeedbackService(notes.store, memory=notes),
+    )
+
+
+async def test_rating_an_answer_reaches_the_reviewers(settings: Settings) -> None:
+    async with api_client(settings, remembering_harness(settings)) as client:
+        chat = {"message": "Why do transfers fail?", "thread_id": "c-1"}
+        answer = (await client.post("/v1/chat", json=chat, headers=VIEWER)).json()
+        vote = {
+            "thread_id": "c-1",
+            "answer_id": answer["answer_id"],
+            "rating": "down",
+            "reasons": ["outdated", "too_long"],
+        }
+        assert (await client.post("/v1/feedback", json=vote, headers=VIEWER)).status_code == 200
+        # Someone else, or a made-up answer: not found, without saying which.
+        assert (await client.post("/v1/feedback", json=vote, headers=ANALYST)).status_code == 404
+        # The client cannot supply the answer text.
+        forged = {**vote, "answer": "something else"}
+        assert (await client.post("/v1/feedback", json=forged, headers=VIEWER)).status_code == 422
+        assert (await client.get("/v1/ops/feedback", headers=VIEWER)).status_code == 403
+        summary = (await client.get("/v1/ops/feedback", headers=ADMIN)).json()
+        assert (summary["down"], summary["satisfaction"]) == (1, 0.0)
+        assert summary["documents"] == {"INC-2026-0004": 1}
+        assert "u-mei" not in json.dumps(summary)  # reviewers see what, not who
+        notes = (await client.get("/v1/memories", headers=VIEWER)).json()
+        assert [n["text"] for n in notes["memories"]] == ["Prefers short, direct answers."]
+
+
+async def test_users_manage_only_their_own_notes(settings: Settings) -> None:
+    h = remembering_harness(settings)
+    first = await h.notes.save("u-mei", "fact", "Works in cards.")
+    await h.notes.save("u-mei", "fact", "Preparing the audit.")
+    async with api_client(settings, h) as client:
+        assert (await client.get("/v1/memories", headers=ANALYST)).json()["memories"] == []
+        path = f"/v1/memories/{first.id}"
+        assert (await client.delete(path, headers=ANALYST)).status_code == 404
+        assert (await client.delete(path, headers=VIEWER)).status_code == 204
+        assert len((await client.get("/v1/memories", headers=VIEWER)).json()["memories"]) == 1
+        assert (await client.delete("/v1/memories", headers=VIEWER)).status_code == 204
+        assert (await client.get("/v1/memories", headers=VIEWER)).json()["memories"] == []
+
+
+async def test_memory_can_be_switched_off(settings: Settings) -> None:
+    async with api_client(settings, answering_harness(settings)) as client:
+        body = (await client.get("/v1/memories", headers=VIEWER)).json()
+        assert body == {"enabled": False, "memories": []}
+        assert (await client.delete("/v1/memories", headers=VIEWER)).status_code == 404

@@ -13,7 +13,9 @@ outage.
    |---------------|--------------------------------------------|------------------------|
    | `router`      | supervisor intent + routing                | fast, structured output |
    | `guard`       | injection / safety classification, grounding checks | fast, cheap   |
-   | `worker`      | RLM batch analysis, summarisation, memory extraction | cheap, parallel |
+   | `worker`      | RLM batch analysis, summarisation, tool calls | cheap, parallel |
+   | `memory`      | what to note about the user (Phase 10) | small, structured |
+   | `judge`       | grades answers in the evaluation suite (Phase 10) | not the answer model |
    | `synthesizer` | final user-facing answer                   | best quality, streaming |
 
    Each slot is configured with a `provider:model` string, e.g.

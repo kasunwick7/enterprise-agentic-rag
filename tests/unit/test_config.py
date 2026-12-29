@@ -24,6 +24,10 @@ def test_chain_is_primary_then_fallbacks(settings: Settings) -> None:
         "gemma-4-31b-it",
     ]
     assert settings.llm.chain_for(ModelSlot.WORKER) == [settings.llm.worker]
+    # Saving notes needs no tool calls, and both models must fit in its time limit.
+    chain = settings.llm.chain_for(ModelSlot.MEMORY)
+    assert len(chain) == 2
+    assert sum(s.timeout_s for s in chain) < settings.memory.long_term.save_timeout_s
 
 
 def test_nested_env_var_switches_one_slot_provider(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -38,6 +42,12 @@ def test_nested_env_var_switches_one_slot_provider(monkeypatch: pytest.MonkeyPat
 def test_model_string_must_be_provider_colon_name(bad: str) -> None:
     with pytest.raises(ValidationError):
         ModelSpec(model=bad)
+
+
+def test_a_deadline_gemini_rejects_is_refused_at_startup() -> None:
+    with pytest.raises(ValidationError, match="at least 10"):
+        ModelSpec(model="google_genai:gemini-3.5-flash-lite", timeout_s=8)
+    assert ModelSpec(model="openai:gpt-test", timeout_s=8).timeout_s == 8
 
 
 def test_secrets_never_appear_in_repr(settings: Settings) -> None:
