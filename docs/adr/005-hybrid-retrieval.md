@@ -23,6 +23,13 @@ retrieval and document attribution.
   retriever only queries namespaces the caller is cleared for, so a filter bug cannot leak data.
 - **Metadata filters** cover department, document type and date (stored as epoch seconds,
   because Pinecone range filters need numbers).
+- **Filters focus, they never exclude** (added 30 December 2026): each filtered search the planner
+  asks for also runs without its filters, and the reranker orders both sets together. Planners
+  filter on the event in the question: "did the May 2025 outage have to be reported?" became a
+  May-June date filter, which hid the April policy with the rule, and the assistant said the
+  documents did not contain it. Evaluations had missed this because the planner happened to be
+  down each time, and the fallback search uses no filters. The cost is one more search and rerank
+  per filtered query.
 - **Chunking:** split on markdown headings, then by size (~500 tokens, overlap ~60). Each chunk
   is prefixed with its heading path. Chunk ids are deterministic (`<doc_id>#<n>`), which makes
   ingestion idempotent.

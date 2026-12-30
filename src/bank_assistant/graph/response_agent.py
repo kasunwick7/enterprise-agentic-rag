@@ -10,6 +10,7 @@ checks the draft against its sources and may send it back here once with what to
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
@@ -42,6 +43,22 @@ from bank_assistant.retrieval.hybrid import Evidence
 from bank_assistant.tools.models import ToolResult
 
 NODE = "response_agent"
+
+
+def link_named_sources(text: str, evidence: Sequence[Evidence]) -> str:
+    """Add the missing ``[n]`` after each document an answer names but does not cite.
+
+    Only for answers without a single valid marker: seen when research ran degraded and the
+    model wrote "(INC-2026-0015)" throughout. Naming a document is already an attribution, so
+    this only makes it one the reader can open. Documents not in the evidence stay unlinked."""
+    if extract_citations(text, evidence, []).citations:
+        return text
+    first: dict[str, int] = {}
+    for n, e in enumerate(evidence, start=1):
+        first.setdefault(e.doc_id, n)
+    for doc_id, n in first.items():
+        text = re.sub(rf"\b{re.escape(doc_id)}\b", f"{doc_id} [{n}]", text, count=1)
+    return text
 
 
 def extract_citations(
@@ -172,6 +189,8 @@ class ResponseAgent:
         text = reply.text.strip()
         if not text:
             raise LLMOutputError("synthesizer returned an empty answer")
+        if not results:
+            text = link_named_sources(text, evidence)
 
         answer = extract_citations(text, evidence, results)
         answer.notes = notes

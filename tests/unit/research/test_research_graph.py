@@ -15,7 +15,7 @@ from bank_assistant.config import (
     StructuredOutputMethod,
 )
 from bank_assistant.graph.context import AgentContext
-from bank_assistant.knowledge.models import AccessLevel
+from bank_assistant.knowledge.models import AccessLevel, DocumentType
 from bank_assistant.llm import LLMFactory
 from bank_assistant.research.graph import (
     ResearchDeps,
@@ -218,7 +218,7 @@ async def test_a_broken_program_is_repaired_once(settings: Settings) -> None:
 async def test_when_repair_fails_too_a_plain_search_is_used(settings: Settings) -> None:
     searched: list[str] = []
 
-    def search(query: str, k: int) -> list[tuple[str, str, float]]:
+    def search(query: str, k: int, kind: Any = None) -> list[tuple[str, str, float]]:
         searched.append(query)
         return [("INC-2026-0015", "Root Cause", 0.7)]
 
@@ -230,7 +230,7 @@ async def test_when_repair_fails_too_a_plain_search_is_used(settings: Settings) 
 
 
 async def test_planner_outage_falls_back_to_search(settings: Settings) -> None:
-    def search(query: str, k: int) -> list[tuple[str, str, float]]:
+    def search(query: str, k: int, kind: Any = None) -> list[tuple[str, str, float]]:
         return [("INC-2026-0004", "Summary", 0.9)]
 
     brain = ResearchBrain()
@@ -261,16 +261,16 @@ async def test_the_example_program_in_the_planner_prompt_runs(settings: Settings
     well as the reports: counting reports alone once missed a recurring cause."""
     system = plan_system(bank="B", today="T", max_search=4, max_sections=40, overview="")
     example = system.split('incidents in 2025?":\n')[1].split("\n\nReturn JSON")[0]
-    asked: list[str] = []
+    asked: list[Any] = []
 
-    def search(query: str, k: int) -> list[tuple[str, str, float]]:
-        asked.append(query)
+    def search(query: str, k: int, kind: Any = None) -> list[tuple[str, str, float]]:
+        asked.append(kind)
         return [("POL-PAY-001", "Purpose", 0.9)]
 
     workspace = Workspace(corpus(), clearance=AccessLevel.INTERNAL, max_sections=40, search=search)
     result = await run_program(example, workspace.api(), timeout_s=5.0)
 
     assert result.error is None
-    assert len(asked) == 1
+    assert asked == [DocumentType.MEETING_NOTES]
     collected = {s.doc_id for s in workspace.sections()}
     assert {"INC-2025-0012", "POL-PAY-001"} <= collected

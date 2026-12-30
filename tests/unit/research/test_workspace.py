@@ -71,7 +71,7 @@ def test_collect_stops_at_the_section_limit_and_counts_the_rest() -> None:
 def test_search_is_capped_and_hides_documents_out_of_scope() -> None:
     calls: list[tuple[str, int]] = []
 
-    def search(query: str, k: int) -> list[tuple[str, str, float]]:
+    def search(query: str, k: int, kind: object) -> list[tuple[str, str, float]]:
         calls.append((query, k))
         return [("INC-2026-0044", "Summary", 0.9), ("INC-2026-0004", "Root Cause", 0.8)]
 
@@ -83,6 +83,21 @@ def test_search_is_capped_and_hides_documents_out_of_scope() -> None:
     w.search("again")
     with pytest.raises(ToolInputError, match="at most 2"):
         w.search("third")
+
+
+def test_search_can_be_limited_to_one_document_type() -> None:
+    kinds: list[object] = []
+
+    def search(query: str, k: int, kind: object) -> list[tuple[str, str, float]]:
+        kinds.append(kind)
+        return []
+
+    w = ws(search=search, max_search_calls=2)
+    w.search("repeat risks", type="meeting_notes")
+    assert kinds == [DocumentType.MEETING_NOTES]
+    with pytest.raises(ToolInputError, match="type must be one of"):
+        w.search("repeat risks", type="gossip")
+    assert w.search_calls == 1  # a refused call does not use up the allowance
 
 
 def test_search_without_a_retriever_says_so() -> None:

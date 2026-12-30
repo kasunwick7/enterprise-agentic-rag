@@ -286,11 +286,19 @@ Lite, judge Gemma 4 31B):
 | Judged correct | 15 of 15 (17 have a reference answer; the judge was too busy for 2) |
 | Time per question | median 20 s, slowest 76 s (free-tier models) |
 
-**A later run was blocked by the gate** (prompt `2026-12-30.1`, 25 cases): 20 passed, 1 failed, 1 was
-flaky and 3 were inconclusive because the free tier's 500 requests a day ran out. The failure was
-real: asked which root causes keep coming back, the assistant called connection pools "the only" one
-and did not use the review note that names certificates as the largest repeat risk.
-Prompt `2026-12-30.2` addresses that but **has not been through a full run yet**.
+**The gate has blocked both full runs since then**, each time for a real problem (25 cases, 30 December
+2026):
+
+| Prompt | Result | What it found |
+|---|---|---|
+| `2026-12-30.1` | 20 passed, 1 flaky, 1 failed, 3 not measured (daily quota) | Called one root cause "the only" recurring one; a review note it could read named another |
+| `2026-12-30.2` | 22 passed, 2 flaky, 1 failed; 7 of 7 security; 17 of 17 judged | A search filter hid the policy that held the answer, and the assistant said the documents did not contain it |
+
+Both are fixed since (prompts `2026-12-30.3` and `.4`; the filter in code, see ADR 005). In repeat
+runs of only the affected questions, the filter questions passed 8 of 8. The recurring-causes
+question passed 5 of 5, twice on a second attempt before `.4`, but is still judged *partly* correct:
+it also lists one-off causes as recurring. **No full run has been accepted for this version yet**,
+so the first table is still the baseline.
 
 These numbers do not mean "always right": the suite is small, one run per case, answers vary between
 runs, and the prompts were improved while looking at some of these questions.

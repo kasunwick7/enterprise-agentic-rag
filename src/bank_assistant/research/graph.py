@@ -50,13 +50,13 @@ from bank_assistant.logging_setup import get_logger
 from bank_assistant.research import prompts
 from bank_assistant.research.interpreter import run_program
 from bank_assistant.research.models import Finding, ResearchReport, Section
-from bank_assistant.research.workspace import Workspace
+from bank_assistant.research.workspace import SearchFn, Workspace
 
 log = get_logger(__name__)
 NODE = "research_agent"
 
 DocumentsLoader = Callable[[], Any]  # async () -> list[StoredDocument]
-SearchFactory = Callable[[AgentContext], Callable[[str, int], list[tuple[str, str, float]]] | None]
+SearchFactory = Callable[[AgentContext], SearchFn | None]
 
 
 # --- budget shared by every task of one research run -----------------------------------------

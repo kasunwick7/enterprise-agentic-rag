@@ -10,7 +10,7 @@ from bank_assistant.config import MemorySettings
 from bank_assistant.errors import InvalidRequestError
 from bank_assistant.graph.memory import Summarizer
 from bank_assistant.graph.prompts import render_documents, render_transcript
-from bank_assistant.graph.response_agent import extract_citations
+from bank_assistant.graph.response_agent import extract_citations, link_named_sources
 from bank_assistant.graph.service import scoped_thread_id
 from bank_assistant.graph.state import merge_evidence
 from bank_assistant.graph.supervisor import PlannedFilters, to_search_filters
@@ -76,6 +76,17 @@ def test_citations_resolve_markers_including_lists() -> None:
     info = extract_citations("x [2]. y [1, 3]. again [2]. bad [9] and [0].", evidence)
     assert [c.marker for c in info.citations] == [2, 1, 3]
     assert info.unknown_markers == ["9", "0"]
+
+
+def test_an_answer_that_names_its_documents_gets_the_missing_markers() -> None:
+    evidence = [ev("INC-2026-0015"), ev("INC-2026-0004"), ev("INC-2026-0015")]
+    text = "Certificates (INC-2026-0015, after INC-2025-0031). Again INC-2026-0015."
+    linked = link_named_sources(text, evidence)
+    assert linked == "Certificates (INC-2026-0015 [1], after INC-2025-0031). Again INC-2026-0015."
+    assert [c.doc_id for c in extract_citations(linked, evidence).citations] == ["INC-2026-0015"]
+    # The model's own citations are left alone, and nothing is invented.
+    assert link_named_sources("INC-2026-0004 failed [1].", evidence) == "INC-2026-0004 failed [1]."
+    assert link_named_sources("Not in the documents.", evidence) == "Not in the documents."
 
 
 def test_documents_are_escaped_so_they_cannot_break_out_of_the_data_block() -> None:

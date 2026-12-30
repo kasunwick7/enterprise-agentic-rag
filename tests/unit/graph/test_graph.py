@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from bank_assistant.auth.principal import Role
@@ -274,6 +276,45 @@ async def test_invalid_planner_filters_are_dropped_not_trusted(settings: Setting
     assert filters.date_from is None
     dropped = next(e for e in events if isinstance(e, ActivityEvent) and "Ignored" in e.message)
     assert dropped.data["dropped"] == ["department=marketing", "date_from=last year"]
+
+
+async def test_a_filter_can_focus_a_search_but_never_hide_the_answer(settings: Settings) -> None:
+    """The planner filtered on the outage's dates, which excluded the policy that answers the
+    question, and the assistant said the documents do not contain it."""
+
+    class DateFiltered(FakeRetriever):
+        async def search(self, query: str, **kw: Any) -> Any:
+            only_may = kw.get("filters") is not None
+            self.default = [ev("INC-2025-0031", 0.9)]
+            if not only_may:
+                self.default = [ev("INC-2025-0031", 0.9), ev("POL-OPS-001", 0.8)]
+            return await super().search(query, **kw)
+
+    outage = {
+        "query": "May 2025 outage reporting",
+        "filters": {"date_from": "2025-05-01", "date_to": "2025-06-30"},
+    }
+    h = make_harness(
+        settings,
+        router=[plan("knowledge", outage)],
+        synthesizer=["Yes: 96 minutes [1], over the 60 minute limit [2]."],
+        retriever=DateFiltered(),
+    )
+    result = final(await h.turn("Did the May 2025 outage have to be reported?"))
+    assert [c[2] is None for c in h.retriever.calls] == [False, True]
+    assert [c.doc_id for c in result.answer.citations] == ["INC-2025-0031", "POL-OPS-001"]
+
+
+async def test_an_unfiltered_search_is_not_repeated(settings: Settings) -> None:
+    filtered = {"query": "pool", "filters": {"severity": ["SEV1"]}}
+    h = make_harness(
+        settings,
+        router=[plan("knowledge", filtered, {"query": "pool"})],
+        synthesizer=["ok"],
+        retriever=FakeRetriever(default=[ev("INC-2026-0004")]),
+    )
+    await h.turn("pool incidents")
+    assert [(c[0], c[2] is None) for c in h.retriever.calls] == [("pool", False), ("pool", True)]
 
 
 async def test_long_conversations_are_summarised(settings: Settings) -> None:

@@ -23,8 +23,9 @@ list_documents(type=None, department=None, service=None, root_cause=None, severi
     Documents as dicts: doc_id, title, type, department, date (YYYY-MM-DD), owner, tags,
     sections (list of section headings), plus attributes such as service, severity,
     root_cause_category, duration_minutes, incident_date (incidents only).
-search(query, k=8)
-    Semantic + keyword search. Returns [{{doc_id, section, score}}]. At most {max_search} calls.
+search(query, k=8, type=None)
+    Semantic + keyword search, optionally within one document type. Returns
+    [{{doc_id, section, score}}]. At most {max_search} calls.
 read_section(doc_id, heading) -> {{doc_id, section, text}} or None
 group_by(items, key) -> {{value: [items]}}      count_by(items, key) -> {{value: count}}
 collect(doc_id, *headings)
@@ -43,11 +44,11 @@ headings exactly in collect and read_section):
 Example, for "What were the recurring root causes of incidents in 2025?":
 docs = list_documents(type="incident", date_from="2025-01-01", date_to="2025-12-31")
 note(f"{{len(docs)}} incidents in 2025")
-for cause, items in count_by(docs, "root_cause_category").items():
-    note(f"{{cause}}: {{items}}")
+for cause, count in count_by(docs, "root_cause_category").items():
+    note(f"{{cause}}: {{count}}")
 for d in docs:
     collect(d["doc_id"], "Summary", "Root Cause", "Action Items")
-for hit in search("review of recurring incident causes and repeat risks in 2025", k=6):
+for hit in search("recurring incident causes and repeat risks 2025", k=5, type="meeting_notes"):
     collect(hit["doc_id"], hit["section"])
 
 Return JSON with "rationale" (one sentence) and "code" (the program). Prefer metadata \
@@ -90,7 +91,9 @@ REDUCE_SYSTEM = """\
 You are the lead researcher at {bank}. Merge the findings below into a report that answers \
 the research question: a summary of 3 to 6 sentences, then the key findings. Group related \
 findings, point out patterns that recur across documents (for example the same root cause in \
-several incidents) and keep the evidence ids of every finding you keep or merge. Use only the \
+several incidents) and keep the evidence ids of every finding you keep or merge. A count of 1 \
+in the computed facts does not mean a cause is isolated: when a document says it happened \
+before, or a review calls it a repeat risk, report it as recurring too. Use only the \
 given findings and computed facts; do not add knowledge of your own."""
 
 REDUCE_USER = """\

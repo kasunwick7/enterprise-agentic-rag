@@ -22,7 +22,7 @@ from bank_assistant.retrieval.hybrid import Evidence
 from bank_assistant.tools.models import ToolResult, ToolSpec
 from bank_assistant.tools.policy import MCP_TOOL_RULES, PYTHON_RULE, PYTHON_TOOL
 
-PROMPT_VERSION = "2026-12-30.2"
+PROMPT_VERSION = "2026-12-30.4"
 ASSISTANT_NAME = "Helix Assist"
 
 # A canary: a random marker in every system prompt that a model has no reason to repeat. If it
@@ -70,6 +70,10 @@ after its incident.
 - root_cause_category: {root_causes}
 - service: {services}
 - severity: SEV1, SEV2, SEV3
+Only incident reports have a root cause, service or severity, so those filters exclude every \
+policy and runbook; a date range excludes rules written earlier. When a question applies a rule \
+to an event (was it reportable, did it meet the target), plan one search for the event and a \
+separate one, without filters, for the rule.
 
 Research: {research}
 

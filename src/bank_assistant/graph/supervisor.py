@@ -339,6 +339,14 @@ class Supervisor:
             if dropped:
                 emit(ActivityKind.ROUTING, NODE, "Ignored invalid filters", dropped=dropped)
             tasks.append(SearchTask(query=query[:500], filters=filters))
+        # A filter may focus the results but must never hide the answer: planners filter on the
+        # event a question mentions ("the May 2025 outage"), which excludes the policy that
+        # answers it. So every filtered search also runs without its filters; the reranker then
+        # orders both sets together.
+        open_queries = {t.query for t in tasks if t.filters is None}
+        for query in dict.fromkeys(t.query for t in tasks if t.filters is not None):
+            if query not in open_queries:
+                tasks.append(SearchTask(query=query))
         return [PlanStep(agent="retrieval", searches=tasks)] if tasks else []
 
     def _announce(self, decision: SupervisorDecision, plan: list[PlanStep]) -> None:

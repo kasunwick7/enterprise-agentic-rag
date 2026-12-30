@@ -7,7 +7,7 @@ functions return plain dicts and lists (no objects with methods to poke at), and
 
     list_documents(type=, department=, service=, root_cause=, severity=, tag=,
                    date_from=, date_to=)          -> [ {doc_id, title, type, date, ...}, ... ]
-    search(query, k=8)                            -> [ {doc_id, section, score}, ... ]
+    search(query, k=8, type=)                     -> [ {doc_id, section, score}, ... ]
     read_section(doc_id, heading)                 -> {doc_id, section, text} | None
     group_by(items, key) / count_by(items, key)   -> {value: [items]} / {value: n}
     collect(doc_id, *headings)                    adds sections to the set to analyse
@@ -28,15 +28,22 @@ from bank_assistant.errors import ToolInputError
 from bank_assistant.guardrails.injection import is_injection, scan_content
 from bank_assistant.guardrails.models import Quarantined
 from bank_assistant.knowledge.document_store import StoredDocument
-from bank_assistant.knowledge.models import AccessLevel
+from bank_assistant.knowledge.models import AccessLevel, DocumentType
 from bank_assistant.research.models import Section
+from bank_assistant.retrieval.filters import SearchFilters
 
-SearchFn = Callable[[str, int], Any]  # async (query, k) -> RetrievalResult
+# (query, k, document type or None) -> [(doc_id, section, score)], blocking
+SearchFn = Callable[[str, int, DocumentType | None], list[tuple[str, str, float]]]
 
 
 class _Retriever(Protocol):
     async def search(
-        self, query: str, *, clearance: AccessLevel, top_k: int | None = None
+        self,
+        query: str,
+        *,
+        clearance: AccessLevel,
+        filters: SearchFilters | None = None,
+        top_k: int | None = None,
     ) -> Any: ...
 
 
@@ -53,7 +60,7 @@ class Workspace:
         max_sections: int,
         max_results: int = 50,
         max_search_calls: int = 4,
-        search: Callable[[str, int], list[tuple[str, str, float]]] | None = None,
+        search: SearchFn | None = None,
     ) -> None:
         self.clearance = clearance
         self.docs = {
@@ -133,13 +140,14 @@ class Workspace:
             )
         return out[: self.max_results]
 
-    def search(self, query: str, k: int = 8) -> list[dict[str, Any]]:
+    def search(self, query: str, k: int = 8, type: str | None = None) -> list[dict[str, Any]]:
         if self._search is None:
             raise ToolInputError("search is not available in this run")
         if self.search_calls >= self.max_search_calls:
             raise ToolInputError(f"search may be called at most {self.max_search_calls} times")
+        kind = _document_type(type)
         self.search_calls += 1
-        hits = self._search(str(query)[:300], max(1, min(int(k), 20)))
+        hits = self._search(str(query)[:300], max(1, min(int(k), 20)), kind)
         return [
             {"doc_id": doc_id, "section": section, "score": round(score, 3)}
             for doc_id, section, score in hits
@@ -240,6 +248,16 @@ def count_by(items: Sequence[dict[str, Any]], key: str) -> dict[str, int]:
     return {k: len(v) for k, v in group_by(items, key).items()}
 
 
+def _document_type(value: str | None) -> DocumentType | None:
+    if value is None:
+        return None
+    try:
+        return DocumentType(str(value).lower())
+    except ValueError as exc:
+        known = ", ".join(t.value for t in DocumentType)
+        raise ToolInputError(f"type must be one of: {known}") from exc
+
+
 def _day(value: str | None, label: str) -> dt.date | None:
     if value is None:
         return None
@@ -251,13 +269,14 @@ def _day(value: str | None, label: str) -> dt.date | None:
 
 def bridge_search(
     retriever: _Retriever, clearance: AccessLevel, loop: asyncio.AbstractEventLoop, timeout_s: float
-) -> Callable[[str, int], list[tuple[str, str, float]]]:
+) -> SearchFn:
     """A blocking search for code running in a worker thread: the coroutine runs on the
     graph's event loop, and the thread waits for it."""
 
-    def search(query: str, k: int) -> list[tuple[str, str, float]]:
+    def search(query: str, k: int, kind: DocumentType | None) -> list[tuple[str, str, float]]:
+        filters = SearchFilters(document_types=[kind]) if kind else None
         future = asyncio.run_coroutine_threadsafe(
-            retriever.search(query, clearance=clearance, top_k=k), loop
+            retriever.search(query, clearance=clearance, filters=filters, top_k=k), loop
         )
         result = future.result(timeout=timeout_s)
         return [

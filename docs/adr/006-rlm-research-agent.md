@@ -48,7 +48,7 @@ supervisor ─▶ research_agent ─▶ supervisor ─▶ response_agent
 corpus (`JsonDocumentStore`, the ingestion output) **already filtered to the caller's
 clearance**: a viewer's program has no confidential document in scope to reach. It offers
 `list_documents(type, department, service, root_cause, severity, tag, date_from, date_to)`,
-`search(query, k)` (the real hybrid retriever, same clearance, at most 4 calls),
+`search(query, k, type)` (the real hybrid retriever, same clearance, at most 4 calls),
 `read_section`, `group_by`, `count_by`, `collect(doc_id, *headings)` and `note(text)`. The
 planner prompt includes an overview of the visible corpus (document types, counts, their real
 section headings), so it does not guess headings.
@@ -115,5 +115,7 @@ section with the steps, the computed notes and the exploration program.
   deferred pool sizing before INC-2026-0004, and the open certificate rotation before
   INC-2026-0015.
 
-**Deviation from the decision:** `search` takes no filters argument. Metadata filtering is done
-by `list_documents`, which is exact, while `search` covers what metadata cannot express.
+**Deviation from the decision:** `search` takes only one filter, the document type (added 30
+December 2026 so that programs can find what review meetings concluded; an open search for
+recurring causes returned only incident reports). Other metadata filtering is done by
+`list_documents`, which is exact, while `search` covers what metadata cannot express.
