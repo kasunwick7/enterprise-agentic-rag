@@ -1,0 +1,229 @@
+- doc_id: POL-SEC-001
+  title: Information Security Policy
+  department: security
+  document_type: policy
+  access_level: internal
+  created_date: 2025-02-01
+  owner: Aisha Khan (CISO)
+  tags: [security, governance]
+  sections:
+    - heading: Purpose
+      paragraphs:
+        - "This policy sets the minimum information security requirements for Helix Commercial Bank. It protects the confidentiality, integrity and availability of customer and bank information and supports compliance with the Central Bank's Technology Risk Management Directions."
+    - heading: Scope
+      paragraphs:
+        - "The policy applies to all employees, contractors and third parties who access bank systems or information, in any location and on any device."
+    - heading: Policy Statements
+      subsections:
+        - heading: Access Control
+          paragraphs:
+            - "Access is granted on the principle of least privilege and must be approved by the information owner. Privileged access requires multi-factor authentication and is reviewed every quarter."
+        - heading: Cryptography
+          paragraphs:
+            - "Data in transit must use TLS 1.2 or higher. All certificates, internal and external, must be registered in the certificate management platform with automated expiry alerts. Private keys must never be stored in source code repositories."
+        - heading: Logging and Monitoring
+          paragraphs:
+            - "Security-relevant events are sent to the Security Operations Centre and retained for at least seven years. Logs must not contain passwords, full card numbers or authentication tokens."
+        - heading: Third Parties
+          paragraphs:
+            - "Vendors handling bank data must pass a security assessment before onboarding and every two years afterwards."
+    - heading: Exceptions
+      paragraphs:
+        - "Exceptions require a documented risk assessment, CISO approval and an expiry date no later than twelve months."
+    - heading: Compliance
+      paragraphs:
+        - "Violations may lead to disciplinary action. Compliance is audited annually by Internal Audit."
+
+- doc_id: POL-SEC-002
+  title: Data Classification and Handling Policy
+  department: security
+  document_type: policy
+  access_level: internal
+  created_date: 2025-02-01
+  owner: Aisha Khan (CISO)
+  tags: [security, data-classification, data-handling]
+  sections:
+    - heading: Purpose
+      paragraphs:
+        - "Defines how information is classified and the handling rules for each classification level."
+    - heading: Classification Levels
+      subsections:
+        - heading: Public
+          paragraphs:
+            - "Information approved for release outside the bank, such as product brochures, published fee schedules and the customer complaints procedure."
+        - heading: Internal
+          paragraphs:
+            - "Default level for information shared among employees, including most policies, runbooks and incident reports. Must not be shared externally without approval."
+        - heading: Confidential
+          paragraphs:
+            - "Sensitive business or technical information such as system architecture, fraud controls, vendor contracts and customer data. Access only for staff with a business need."
+        - heading: Restricted
+          paragraphs:
+            - "The most sensitive information: disaster recovery procedures, network security design, board and executive committee papers, and security investigations. Access by named individuals only."
+    - heading: Handling Rules
+      bullets:
+        - "Confidential and Restricted documents must not be sent to personal email or uploaded to public AI tools."
+        - "Restricted documents must be encrypted at rest and access must be logged."
+        - "Customer account numbers and card numbers must be masked in reports, showing at most the last four digits."
+    - heading: AI Assistants
+      paragraphs:
+        - "Internal AI assistants may only return information the requesting employee is already authorised to see. Responses must cite their source documents."
+
+- doc_id: POL-OPS-001
+  title: Incident Management Policy
+  department: technology
+  document_type: policy
+  access_level: internal
+  created_date: 2025-04-10
+  owner: Marco Rossi (Incident Manager)
+  tags: [incident-management, operations]
+  sections:
+    - heading: Purpose
+      paragraphs:
+        - "Ensures that IT service incidents are detected, resolved and learned from in a consistent way."
+    - heading: Severity Levels
+      bullets:
+        - "SEV1 - Critical service unavailable or major customer impact, or regulatory or financial loss. Response within 15 minutes, 24x7."
+        - "SEV2 - Significant degradation or partial outage. Response within 30 minutes."
+        - "SEV3 - Minor impact with a workaround. Next business day."
+    - heading: Post-Incident Review
+      paragraphs:
+        - "A blameless post-incident review is required for every SEV1 and SEV2 within five business days. Action items must have an owner and a due date."
+        - "Action items for a root cause that has already caused an incident may not be deferred more than once without approval from the Technology Risk Committee."
+    - heading: Regulatory Reporting
+      paragraphs:
+        - "Outages of critical payment services longer than 60 minutes must be reported to the Central Bank within 24 hours."
+
+- doc_id: POL-OPS-002
+  title: Change Management Policy
+  department: technology
+  document_type: policy
+  access_level: internal
+  created_date: 2025-04-10
+  owner: Kenji Watanabe (Infrastructure Lead)
+  tags: [change-management, operations]
+  sections:
+    - heading: Purpose
+      paragraphs:
+        - "Controls changes to production systems to reduce the risk of outages."
+    - heading: Change Types
+      bullets:
+        - "Standard - pre-approved, low-risk, repeatable changes."
+        - "Normal - assessed and approved by the Change Advisory Board (CAB)."
+        - "Emergency - to restore service; approved retrospectively within two business days."
+    - heading: Requirements
+      bullets:
+        - "Changes to payment services require two reviewers and must be made inside the approved change window (Tuesday to Thursday, 22:00 to 02:00)."
+        - "Configuration and feature flag changes to payment services are production changes and follow this policy."
+        - "Every change must include post-change verification that exercises the business flow end to end, not only component health checks."
+        - "Change freeze applies from 20 December to 5 January and three days around salary day."
+
+- doc_id: POL-CUS-001
+  title: Customer Complaint Handling Policy
+  department: risk_compliance
+  document_type: policy
+  access_level: public
+  created_date: 2025-01-15
+  owner: Sofia Martins (Risk and Compliance Manager)
+  tags: [customer, complaints, compliance]
+  sections:
+    - heading: Our Commitment
+      paragraphs:
+        - "Helix Commercial Bank treats every complaint fairly, promptly and free of charge."
+    - heading: How to Complain
+      bullets:
+        - "Call our 24-hour contact centre, visit any branch, or use the 'Help' section of the mobile app."
+        - "You will receive a reference number when your complaint is registered."
+    - heading: Response Times
+      bullets:
+        - "Acknowledgement within 2 business days."
+        - "Final response within 14 business days for most complaints; 30 days for complex cases, with an update every 7 days."
+    - heading: Escalation
+      paragraphs:
+        - "If you are not satisfied with our response you may escalate to the Financial Ombudsman free of charge."
+
+- doc_id: POL-RSK-001
+  title: Anti-Money Laundering and Know Your Customer Policy
+  department: risk_compliance
+  document_type: policy
+  access_level: confidential
+  created_date: 2025-03-20
+  owner: Sofia Martins (Risk and Compliance Manager)
+  tags: [aml, kyc, compliance, risk]
+  sections:
+    - heading: Purpose
+      paragraphs:
+        - "Sets the bank's controls to prevent money laundering and terrorist financing in line with the Financial Transactions Reporting Act."
+    - heading: Customer Due Diligence
+      bullets:
+        - "Identity verification before account opening, using national identity documents and liveness checks for digital onboarding."
+        - "Enhanced due diligence for politically exposed persons and high-risk jurisdictions, approved by a senior manager."
+        - "Periodic KYC refresh: every 1 year for high-risk, 3 years for medium-risk and 5 years for low-risk customers."
+    - heading: Transaction Monitoring
+      paragraphs:
+        - "Cash transactions of 1 million LKR or more and suspicious transactions of any value are reported to the Financial Intelligence Unit. Monitoring scenarios are tuned every six months."
+    - heading: Tipping Off
+      paragraphs:
+        - "Staff must never inform a customer that a suspicious transaction report has been or may be filed."
+
+- doc_id: POL-RSK-002
+  title: Business Continuity and Disaster Recovery Policy
+  department: risk_compliance
+  document_type: policy
+  access_level: confidential
+  created_date: 2025-05-05
+  owner: Sofia Martins (Risk and Compliance Manager)
+  tags: [business-continuity, disaster-recovery, resilience]
+  sections:
+    - heading: Objectives
+      paragraphs:
+        - "Ensure critical services continue or recover within agreed limits after a disruption."
+    - heading: Recovery Objectives
+      bullets:
+        - "Payments and card authorisation - RTO 2 hours, RPO 5 minutes."
+        - "Mobile and internet banking - RTO 4 hours, RPO 15 minutes."
+        - "Core banking - RTO 4 hours, RPO 0 (synchronous replication)."
+    - heading: Testing
+      paragraphs:
+        - "Disaster recovery failover is tested twice a year for every critical service. Results are reported to the Board Risk Committee."
+
+- doc_id: POL-HR-001
+  title: Remote and Hybrid Work Policy
+  department: hr
+  document_type: policy
+  access_level: internal
+  created_date: 2025-06-01
+  owner: Priya Nair (HR Business Partner)
+  tags: [hr, remote-work]
+  sections:
+    - heading: Eligibility
+      paragraphs:
+        - "Employees in roles approved as hybrid may work remotely up to three days per week after completing probation. Branch and contact-centre roles are office based."
+    - heading: Security Requirements
+      bullets:
+        - "Use only bank-issued laptops connected through the bank VPN."
+        - "Do not work on Confidential or Restricted information in public places."
+        - "Report lost devices to the Service Desk within one hour."
+    - heading: Allowance
+      paragraphs:
+        - "Hybrid employees receive a monthly internet allowance of 5,000 LKR."
+
+- doc_id: POL-SEC-003
+  title: Identity and Access Management Standard
+  department: security
+  document_type: policy
+  access_level: internal
+  created_date: 2025-07-15
+  owner: Aisha Khan (CISO)
+  tags: [security, identity, access-management, passwords]
+  sections:
+    - heading: Authentication
+      bullets:
+        - "Passwords must be at least 14 characters; passphrases are encouraged. Passwords are not rotated on a schedule unless compromise is suspected."
+        - "Multi-factor authentication is mandatory for remote access, privileged accounts and all production systems."
+    - heading: Joiners, Movers and Leavers
+      paragraphs:
+        - "Access is removed within 4 hours of an employee leaving. Movers lose access from their previous role within 5 business days."
+    - heading: Service Accounts and Keys
+      paragraphs:
+        - "Service account credentials and signing keys are stored in the secrets vault and rotated at least yearly. Key rotation must use an overlap period so that consumers can refresh keys without downtime."

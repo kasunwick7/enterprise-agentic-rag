@@ -1,0 +1,351 @@
+# Incident reports (post-incident reviews). Fictional data for Helix Commercial Bank.
+# Recurring payment root causes are intentional: connection pool exhaustion and TLS certificate
+# expiry repeat because earlier action items were deferred. The RLM demo should discover this.
+
+- doc_id: INC-2025-0012
+  title: "Payment Gateway Degradation - Database Connection Pool Exhaustion at Month End"
+  department: payments
+  document_type: incident
+  access_level: internal
+  created_date: 2025-03-04
+  owner: Ruwan Silva (Payments SRE Lead)
+  tags: [payment-gateway, database, connection-pool, month-end]
+  attributes: {service: payment-gateway, severity: SEV2, duration_minutes: 74, root_cause_category: connection_pool_exhaustion, incident_date: "2025-02-28"}
+  sections:
+    - heading: Summary
+      paragraphs:
+        - "On 28 February 2025 between 17:42 and 18:56 the payment-gateway service rejected or timed out 18% of outgoing customer transfers. Month-end salary and bill payments pushed request volume to 3.1 times the daily average and the gateway exhausted its PostgreSQL connection pool."
+    - heading: Customer Impact
+      bullets:
+        - "Approximately 41,000 transfer attempts failed or timed out; most customers retried successfully after 18:56."
+        - "Mobile banking showed a generic 'Transaction could not be completed' error."
+        - "The contact centre received 2,300 additional calls during the incident window."
+    - heading: Timeline
+      bullets:
+        - "17:42 - Error rate alert fires for payment-gateway (5xx above 5%)."
+        - "17:51 - On-call engineer sees 'timeout acquiring connection from pool' in gateway logs."
+        - "18:20 - Pool size raised from 40 to 80 per pod by hot configuration change; partial recovery."
+        - "18:44 - Two additional gateway pods scaled out."
+        - "18:56 - Error rate back below 0.5%; incident resolved."
+    - heading: Root Cause
+      paragraphs:
+        - "Each payment-gateway pod holds a fixed pool of 40 database connections. A ledger reconciliation query introduced in January holds a connection for up to 900 ms. Under month-end load the pool was saturated, new requests waited for the 2-second acquisition timeout and failed."
+        - "Capacity tests use average daily traffic and did not model month-end or salary-day peaks."
+    - heading: Action Items
+      bullets:
+        - "AI-1: Make pool size configurable per environment and size it for 4x peak load - owner Ruwan Silva - status: deferred to Q3 2025."
+        - "AI-2: Add an alert on pool utilisation above 80% - owner Payments SRE - status: deferred."
+        - "AI-3: Add month-end and salary-day profiles to capacity tests - owner QA Engineering - status: open."
+        - "AI-4: Optimise the reconciliation query - owner Payments Engineering - status: done."
+
+- doc_id: INC-2025-0031
+  title: "Instant Payments Outage - Expired mTLS Client Certificate for NorthGate Switch"
+  department: payments
+  document_type: incident
+  access_level: internal
+  created_date: 2025-05-19
+  owner: Nadia Perera (Head of Payments Engineering)
+  tags: [instant-payments, tls, certificate, northgate]
+  attributes: {service: instant-payments-hub, severity: SEV1, duration_minutes: 96, root_cause_category: tls_certificate_expiry, incident_date: "2025-05-14"}
+  sections:
+    - heading: Summary
+      paragraphs:
+        - "From 00:03 to 01:39 on 14 May 2025 all instant payments to other banks failed. The mutual-TLS client certificate that the instant-payments-hub presents to the NorthGate national switch expired at midnight and every connection was rejected during the TLS handshake."
+    - heading: Customer Impact
+      bullets:
+        - "100% of outbound interbank instant payments failed for 96 minutes (about 6,800 transactions)."
+        - "Inbound payments from other banks were not affected."
+    - heading: Timeline
+      bullets:
+        - "00:03 - NorthGate rejects handshakes with 'certificate expired'."
+        - "00:19 - Night operator escalates after the success-rate dashboard drops to zero."
+        - "00:58 - Security team issues a new certificate from the internal CA; NorthGate must whitelist the new serial number."
+        - "01:39 - NorthGate confirms the new certificate; traffic recovers."
+    - heading: Root Cause
+      paragraphs:
+        - "The certificate was issued manually in 2024 with a one-year validity and tracked in a spreadsheet owned by an engineer who had left the bank. No automated expiry monitoring covered certificates used for external partner connections."
+    - heading: Action Items
+      bullets:
+        - "AI-1: Inventory every external-partner certificate in the certificate management platform - owner Security Engineering - status: done."
+        - "AI-2: Alert 30, 14 and 3 days before expiry - owner Platform Team - status: done for inventoried certificates."
+        - "AI-3: Automate rotation for NorthGate certificates - owner Payments Engineering - status: open."
+
+- doc_id: INC-2025-0047
+  title: "Card Authorisation Delays - CardNet Processor Timeouts"
+  department: cards
+  document_type: incident
+  access_level: internal
+  created_date: 2025-09-02
+  owner: Mei Lin (Cards Product Manager)
+  tags: [card-authorisation, cardnet, third-party, timeout]
+  attributes: {service: card-auth-service, severity: SEV2, duration_minutes: 52, root_cause_category: third_party_timeout, incident_date: "2025-08-29"}
+  sections:
+    - heading: Summary
+      paragraphs:
+        - "On 29 August 2025 card authorisations routed to the external CardNet processor slowed to 8-12 seconds and 9% were declined because of timeouts. The cause was a capacity incident inside CardNet's data centre."
+    - heading: Customer Impact
+      bullets:
+        - "About 12,500 card transactions declined at point of sale and e-commerce checkouts."
+        - "No financial loss; customers could retry."
+    - heading: Root Cause
+      paragraphs:
+        - "CardNet experienced storage latency in its primary site. Our card-auth-service used a 10-second timeout and three immediate retries, which multiplied load on CardNet while it was degraded."
+    - heading: Resolution
+      paragraphs:
+        - "CardNet failed over to its secondary site at 14:47. We lowered our timeout to 4 seconds and disabled immediate retries as a temporary measure."
+    - heading: Action Items
+      bullets:
+        - "AI-1: Replace immediate retries with exponential backoff and a circuit breaker - owner Cards Engineering - status: open."
+        - "AI-2: Agree a joint incident communication process with CardNet - owner Vendor Management - status: done."
+
+- doc_id: INC-2025-0063
+  title: "Payment Gateway Throttling - Incorrect Rate Limit Configuration Deployed"
+  department: payments
+  document_type: incident
+  access_level: internal
+  created_date: 2025-11-06
+  owner: Ruwan Silva (Payments SRE Lead)
+  tags: [payment-gateway, configuration, change-management, rate-limit]
+  attributes: {service: payment-gateway, severity: SEV2, duration_minutes: 38, root_cause_category: configuration_error, incident_date: "2025-11-03"}
+  sections:
+    - heading: Summary
+      paragraphs:
+        - "A configuration change on 3 November 2025 set the per-client rate limit of the payment-gateway to 50 requests per minute instead of 50 requests per second. Corporate clients using the bulk payments API were throttled for 38 minutes."
+    - heading: Customer Impact
+      bullets:
+        - "62 corporate clients received HTTP 429 responses; 3,900 bulk payment instructions were delayed."
+    - heading: Root Cause
+      paragraphs:
+        - "The rate limit value has no unit in the configuration file. The change was reviewed by one engineer and deployed outside the standard change window as a 'low risk' change. No automated validation compares new limits with current traffic."
+    - heading: Action Items
+      bullets:
+        - "AI-1: Add explicit units and schema validation to gateway configuration - owner Payments Engineering - status: done."
+        - "AI-2: Require two reviewers for production configuration changes to payment services - owner Change Advisory Board - status: done."
+
+- doc_id: INC-2025-0071
+  title: "Payment Gateway Outage on Christmas Eve - Connection Pool Exhaustion"
+  department: payments
+  document_type: incident
+  access_level: internal
+  created_date: 2025-12-29
+  owner: Ruwan Silva (Payments SRE Lead)
+  tags: [payment-gateway, database, connection-pool, seasonal-peak]
+  attributes: {service: payment-gateway, severity: SEV1, duration_minutes: 112, root_cause_category: connection_pool_exhaustion, incident_date: "2025-12-24"}
+  sections:
+    - heading: Summary
+      paragraphs:
+        - "On 24 December 2025 the payment-gateway failed 31% of transfers for 112 minutes during the Christmas Eve shopping peak. The database connection pool was exhausted, the same failure mode as INC-2025-0012."
+    - heading: Customer Impact
+      bullets:
+        - "Approximately 96,000 failed transfer attempts; social media complaints peaked at 1,400 mentions."
+        - "Regulator notified because the outage exceeded 60 minutes for a critical payment service."
+    - heading: Root Cause
+      paragraphs:
+        - "Traffic reached 3.8 times the daily average. The pool was still fixed at 80 connections per pod after the emergency change in February. Action items AI-1 and AI-2 from INC-2025-0012 (configurable pool sizing and pool utilisation alerting) had been deferred and were not implemented, so there was no early warning."
+    - heading: Action Items
+      bullets:
+        - "AI-1: Implement pool utilisation alerting before the January salary day - owner Payments SRE - status: in progress."
+        - "AI-2: Introduce PgBouncer connection pooling in front of the payments database - owner Platform Team - status: planned for Q2 2026."
+        - "AI-3: Escalate deferred action items from previous incidents to the Technology Risk Committee - owner Head of Payments Engineering - status: done."
+    - heading: Lessons Learned
+      paragraphs:
+        - "Deferring remediation for a known failure mode turned a SEV2 into a SEV1 ten months later. Repeat root causes must be tracked across incidents, not per incident."
+
+- doc_id: INC-2026-0004
+  title: "Salary Day Transfer Failures - Connection Pool Exhaustion Recurrence"
+  department: payments
+  document_type: incident
+  access_level: internal
+  created_date: 2026-01-29
+  owner: Ruwan Silva (Payments SRE Lead)
+  tags: [payment-gateway, database, connection-pool, salary-day]
+  attributes: {service: payment-gateway, severity: SEV2, duration_minutes: 41, root_cause_category: connection_pool_exhaustion, incident_date: "2026-01-26"}
+  sections:
+    - heading: Summary
+      paragraphs:
+        - "On 26 January 2026 (salary day) the payment-gateway again exhausted its database connection pool for 41 minutes. The newly added pool utilisation alert fired 9 minutes before errors started, which allowed a faster response than in previous occurrences."
+    - heading: Customer Impact
+      bullets:
+        - "About 14,000 failed transfers, mostly retried successfully."
+    - heading: Root Cause
+      paragraphs:
+        - "Pool size remained hard-coded at 80 per pod. Horizontal autoscaling added pods, but each new pod opened its own pool and the database hit its max_connections limit of 600, so new pods could not connect at all. Scaling out made the problem worse."
+    - heading: Action Items
+      bullets:
+        - "AI-1: Bring PgBouncer forward from Q2 to March 2026 - owner Platform Team - status: in progress."
+        - "AI-2: Cap autoscaling so total pool size stays below database max_connections - owner Payments SRE - status: done."
+        - "AI-3: Publish runbook RBK-PAY-001 for pool exhaustion - owner Payments SRE - status: done."
+
+- doc_id: INC-2026-0015
+  title: "Instant Payments Partial Outage - New NorthGate Endpoint Certificate Expired"
+  department: payments
+  document_type: incident
+  access_level: internal
+  created_date: 2026-03-12
+  owner: Nadia Perera (Head of Payments Engineering)
+  tags: [instant-payments, tls, certificate, northgate]
+  attributes: {service: instant-payments-hub, severity: SEV1, duration_minutes: 67, root_cause_category: tls_certificate_expiry, incident_date: "2026-03-09"}
+  sections:
+    - heading: Summary
+      paragraphs:
+        - "On 9 March 2026 outbound instant payments through NorthGate's new ISO 20022 endpoint failed for 67 minutes because the client certificate for that endpoint expired. This is the second certificate-expiry outage on the NorthGate connection in under a year (see INC-2025-0031)."
+    - heading: Customer Impact
+      bullets:
+        - "About 4,900 instant payments failed; legacy-format payments still worked."
+    - heading: Root Cause
+      paragraphs:
+        - "The certificate for the new endpoint was created during the ISO 20022 migration project and never registered in the certificate management platform, so expiry alerts did not cover it. Automated rotation (AI-3 of INC-2025-0031) was still open."
+    - heading: Action Items
+      bullets:
+        - "AI-1: Block deployment of partner connections whose certificates are not registered in the certificate platform - owner Platform Team - status: done."
+        - "AI-2: Complete automated NorthGate certificate rotation - owner Payments Engineering - status: in progress, target June 2026."
+        - "AI-3: Quarterly certificate inventory reconciliation - owner Security Engineering - status: done."
+
+- doc_id: INC-2026-0019
+  title: "Mobile Banking Login Failures - Token Signing Key Rotation"
+  department: digital_channels
+  document_type: incident
+  access_level: internal
+  created_date: 2026-04-08
+  owner: Liam O'Connor (Mobile Platform Lead)
+  tags: [mobile-banking, identity, key-rotation, login]
+  attributes: {service: identity-service, severity: SEV2, duration_minutes: 33, root_cause_category: key_rotation, incident_date: "2026-04-06"}
+  sections:
+    - heading: Summary
+      paragraphs:
+        - "For 33 minutes on 6 April 2026, 40% of mobile banking logins failed after the identity-service rotated its token signing key. Some API pods cached the old public key set and rejected new tokens."
+    - heading: Root Cause
+      paragraphs:
+        - "The mobile-banking-api refreshed the identity provider's JWKS only every 24 hours. Key rotation published the new key and retired the old one at the same time instead of overlapping them."
+    - heading: Action Items
+      bullets:
+        - "AI-1: Publish new signing keys 48 hours before use and keep old keys for 24 hours after - owner Identity Team - status: done."
+        - "AI-2: Refresh JWKS on unknown key id - owner Mobile Platform - status: done."
+
+- doc_id: INC-2026-0022
+  title: "Card Authorisation Degradation - CardNet Timeouts and Retry Storm"
+  department: cards
+  document_type: incident
+  access_level: internal
+  created_date: 2026-05-04
+  owner: Mei Lin (Cards Product Manager)
+  tags: [card-authorisation, cardnet, third-party, timeout, retry-storm]
+  attributes: {service: card-auth-service, severity: SEV1, duration_minutes: 58, root_cause_category: third_party_timeout, incident_date: "2026-04-30"}
+  sections:
+    - heading: Summary
+      paragraphs:
+        - "On 30 April 2026 CardNet latency rose to 6 seconds. Our card-auth-service retried timed-out requests immediately, tripling traffic to CardNet and turning a partial slowdown into a 58-minute SEV1 with 22% of authorisations declined."
+    - heading: Root Cause
+      paragraphs:
+        - "The circuit breaker and exponential backoff from INC-2025-0047 (AI-1) had not been implemented. Immediate retries had been re-enabled in December 2025 to reduce false declines, without a review of the earlier incident."
+    - heading: Action Items
+      bullets:
+        - "AI-1: Implement circuit breaker with backoff and jitter in card-auth-service - owner Cards Engineering - status: done (May 2026)."
+        - "AI-2: Stand-in processing for low-value transactions when CardNet is degraded - owner Cards Product - status: planned."
+
+- doc_id: INC-2026-0030
+  title: "Payment Gateway Slowdown - Slow Core Banking Query Held Pool Connections"
+  department: payments
+  document_type: incident
+  access_level: internal
+  created_date: 2026-06-29
+  owner: Ruwan Silva (Payments SRE Lead)
+  tags: [payment-gateway, core-banking, connection-pool, slow-query]
+  attributes: {service: payment-gateway, severity: SEV2, duration_minutes: 47, root_cause_category: connection_pool_exhaustion, incident_date: "2026-06-25"}
+  sections:
+    - heading: Summary
+      paragraphs:
+        - "On 25 June 2026 transfer latency rose above 8 seconds for 47 minutes and 12% of transfers timed out. A core-banking balance enquiry became slow after a missing index, holding gateway database connections and exhausting the pool even with PgBouncer in place."
+    - heading: Root Cause
+      paragraphs:
+        - "A core-banking schema migration dropped an index on the account_holds table. Balance checks went from 30 ms to 1.4 s while the gateway kept a database transaction open during the call. PgBouncer limited server connections, but client-side pools still waited and timed out."
+        - "Holding a database transaction open across a remote call is an anti-pattern documented in the Payments Platform Architecture but not enforced."
+    - heading: Action Items
+      bullets:
+        - "AI-1: Move the core-banking balance check outside the database transaction - owner Payments Engineering - status: done."
+        - "AI-2: Add query performance regression checks to core-banking migrations - owner Core Banking Team - status: open."
+
+- doc_id: INC-2026-0038
+  title: "Instant Payments Outage - DNS Misconfiguration After Network Change"
+  department: payments
+  document_type: incident
+  access_level: internal
+  created_date: 2026-08-14
+  owner: Kenji Watanabe (Infrastructure Lead)
+  tags: [instant-payments, dns, network, change-management]
+  attributes: {service: instant-payments-hub, severity: SEV2, duration_minutes: 29, root_cause_category: dns_misconfiguration, incident_date: "2026-08-12"}
+  sections:
+    - heading: Summary
+      paragraphs:
+        - "A firewall and DNS change on 12 August 2026 pointed the NorthGate hostname to a decommissioned proxy. Instant payments failed for 29 minutes until the record was reverted."
+    - heading: Root Cause
+      paragraphs:
+        - "The change ticket listed the proxy as active because the CMDB had not been updated after its decommissioning. Post-change verification checked only that the DNS record resolved, not that the payment flow worked end to end."
+    - heading: Action Items
+      bullets:
+        - "AI-1: Synthetic end-to-end payment test as mandatory post-change verification - owner Payments SRE - status: done."
+
+- doc_id: INC-2026-0044
+  title: "Fraud Screening Bypass Risk - Expired Internal Certificate Between Gateway and Fraud Scoring"
+  department: payments
+  document_type: incident
+  access_level: confidential
+  created_date: 2026-10-05
+  owner: Aisha Khan (CISO)
+  tags: [payment-gateway, fraud-scoring, tls, certificate, security]
+  attributes: {service: payment-gateway, severity: SEV1, duration_minutes: 84, root_cause_category: tls_certificate_expiry, incident_date: "2026-09-30"}
+  sections:
+    - heading: Summary
+      paragraphs:
+        - "On 30 September 2026 the internal TLS certificate used between the payment-gateway and the fraud-scoring service expired. For 84 minutes the gateway's fail-open setting approved payments under 50,000 LKR without a fraud score."
+    - heading: Impact
+      bullets:
+        - "21,300 payments processed without real-time fraud scoring; 7 were later confirmed fraudulent, total loss 1.9 million LKR."
+        - "Reported to the regulator as a control failure."
+    - heading: Root Cause
+      paragraphs:
+        - "Internal service-to-service certificates were issued by a separate internal CA that is not connected to the certificate management platform. Expiry monitoring added after INC-2025-0031 and INC-2026-0015 only covered external partner certificates. This is the third certificate-expiry incident affecting payments in 17 months."
+        - "The fail-open behaviour for fraud scoring was approved in 2023 for availability reasons and never re-assessed."
+    - heading: Action Items
+      bullets:
+        - "AI-1: Bring all internal CAs under the certificate management platform with automated renewal - owner Security Engineering - status: in progress."
+        - "AI-2: Change fraud-scoring failure mode to fail-closed above 10,000 LKR - owner Fraud Analytics - status: done."
+        - "AI-3: Board risk committee review of recurring certificate incidents - owner CISO - status: scheduled."
+
+- doc_id: INC-2026-0047
+  title: "Internet Banking Slowness - CDN Cache Misconfiguration"
+  department: digital_channels
+  document_type: incident
+  access_level: internal
+  created_date: 2026-10-20
+  owner: Liam O'Connor (Mobile Platform Lead)
+  tags: [internet-banking, cdn, configuration]
+  attributes: {service: internet-banking-web, severity: SEV3, duration_minutes: 190, root_cause_category: cdn_misconfiguration, incident_date: "2026-10-17"}
+  sections:
+    - heading: Summary
+      paragraphs:
+        - "A CDN rule change on 17 October 2026 disabled caching of static assets for internet banking. Page load times rose from 1.8 to 7 seconds for 190 minutes. No transactions failed."
+    - heading: Action Items
+      bullets:
+        - "AI-1: Add CDN configuration to infrastructure-as-code with review - owner Digital Channels - status: in progress."
+
+- doc_id: INC-2026-0051
+  title: "Payment Routing Failure - Feature Flag Sent Payments to Deprecated Endpoint"
+  department: payments
+  document_type: incident
+  access_level: internal
+  created_date: 2026-11-02
+  owner: Nadia Perera (Head of Payments Engineering)
+  tags: [payment-gateway, feature-flag, configuration, change-management]
+  attributes: {service: payment-gateway, severity: SEV2, duration_minutes: 26, root_cause_category: configuration_error, incident_date: "2026-10-29"}
+  sections:
+    - heading: Summary
+      paragraphs:
+        - "On 29 October 2026 a feature flag intended for the staging environment was enabled in production and routed 15% of domestic transfers to a deprecated core-banking endpoint, which rejected them. The flag was disabled after 26 minutes."
+    - heading: Root Cause
+      paragraphs:
+        - "The feature flag platform uses one project for all environments and the environment selector defaulted to production. Configuration changes to payment services require two reviewers (INC-2025-0063), but feature flags were not classified as configuration changes."
+    - heading: Action Items
+      bullets:
+        - "AI-1: Treat feature flag changes on payment services as production changes under the Change Management Policy - owner Change Advisory Board - status: done."
+        - "AI-2: Separate feature flag projects per environment - owner Platform Team - status: in progress."

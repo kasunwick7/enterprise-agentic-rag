@@ -1,0 +1,41 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install (from lockfile)
+        run: uv sync --frozen --all-extras
+      - name: Lint
+        run: uv run ruff check .
+      - name: Format
+        run: uv run ruff format --check .
+      - name: Type check
+        run: uv run mypy
+      - name: Unit tests
+        run: uv run pytest -m "not integration"
+
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Local settings (random passwords, no real keys)
+        run: |
+          cp .env.example .env
+          uv run --frozen bank-dev-setup
+      - name: Compose file is valid
+        run: docker compose -f infra/compose.yaml --profile app config --quiet
+      - name: Build both images
+        run: docker compose -f infra/compose.yaml --profile app build
+      - name: The sandbox starts, locked down as in production, and becomes healthy
+        run: docker compose -f infra/compose.yaml --profile app up -d --wait sandbox

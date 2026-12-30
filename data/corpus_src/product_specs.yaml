@@ -1,0 +1,111 @@
+- doc_id: PRD-PAY-001
+  title: "Product Specification - Instant Payments (Helix Instant)"
+  department: payments
+  document_type: product_spec
+  access_level: internal
+  created_date: 2025-07-01
+  owner: Nadia Perera (Head of Payments Engineering)
+  tags: [instant-payments, product, northgate]
+  sections:
+    - heading: Overview
+      paragraphs:
+        - "Helix Instant lets retail and SME customers send money to any participating bank in under 10 seconds, 24x7, through the NorthGate national switch."
+    - heading: Limits and Fees
+      bullets:
+        - "Per transaction limit: 500,000 LKR for retail, 2,000,000 LKR for SME."
+        - "Daily limit: 1,000,000 LKR for retail customers."
+        - "Fee: free for transfers up to 10,000 LKR; 30 LKR above that."
+    - heading: Customer Experience
+      bullets:
+        - "Recipient name confirmation before sending (confirmation of payee)."
+        - "Push notification to sender on completion, and to recipient if they bank with Helix."
+    - heading: Non-functional Requirements
+      bullets:
+        - "Availability 99.95% per month."
+        - "End-to-end p95 latency below 4 seconds."
+
+- doc_id: PRD-CRD-001
+  title: "Product Specification - Virtual Cards"
+  department: cards
+  document_type: product_spec
+  access_level: internal
+  created_date: 2026-02-10
+  owner: Mei Lin (Cards Product Manager)
+  tags: [cards, virtual-cards, product]
+  sections:
+    - heading: Overview
+      paragraphs:
+        - "Customers can create up to five virtual debit cards in the mobile app for online shopping and subscriptions. Each virtual card has its own number, expiry and CVV and is linked to an existing account."
+    - heading: Features
+      bullets:
+        - "Single-use cards that close after one successful transaction."
+        - "Merchant-locked cards for subscriptions."
+        - "Per-card spending limits and instant freeze."
+    - heading: Security
+      paragraphs:
+        - "Card details are displayed only after biometric confirmation and are never stored on the device. The CVV for single-use cards is dynamic."
+
+- doc_id: PRD-DIG-001
+  title: "Product Specification - Savings Goals"
+  department: digital_channels
+  document_type: product_spec
+  access_level: public
+  created_date: 2025-05-12
+  owner: Liam O'Connor (Mobile Platform Lead)
+  tags: [savings, mobile-banking, product]
+  sections:
+    - heading: What It Does
+      paragraphs:
+        - "Savings Goals lets customers set aside money for a target, such as a holiday or school fees, inside their Helix savings account. Customers choose a target amount and date, and the app suggests a weekly amount."
+    - heading: Rules
+      bullets:
+        - "Up to 10 goals per customer."
+        - "Money in goals earns the standard savings interest rate."
+        - "Automatic transfers can be scheduled weekly or monthly and paused at any time."
+
+- doc_id: PRD-RSK-001
+  title: "Product Specification - Fraud Scoring v2"
+  department: risk_compliance
+  document_type: product_spec
+  access_level: confidential
+  created_date: 2026-03-01
+  owner: Fatima Rahman (Fraud Analytics Lead)
+  tags: [fraud, fraud-scoring, machine-learning]
+  sections:
+    - heading: Objective
+      paragraphs:
+        - "Fraud Scoring v2 replaces rule-only scoring with a gradient-boosted model combined with rules, targeting a 30% reduction in fraud losses at the same false-positive rate."
+    - heading: Signals
+      bullets:
+        - "Device fingerprint and device binding age."
+        - "Payee novelty and payee risk network."
+        - "Velocity of transfers in the last hour and day."
+        - "Behavioural biometrics from the mobile app."
+    - heading: Decision Thresholds
+      bullets:
+        - "Score 0-600: approve."
+        - "Score 601-850: step-up authentication."
+        - "Score above 850: decline and alert the fraud team."
+    - heading: Availability Requirement
+      paragraphs:
+        - "Scoring p99 latency must stay below 150 ms. If scoring is unavailable, payments above 10,000 LKR are declined (fail-closed) as decided after INC-2026-0044."
+
+- doc_id: PRD-DIG-002
+  title: "Product Specification - Mobile Banking Release 5"
+  department: digital_channels
+  document_type: product_spec
+  access_level: internal
+  created_date: 2026-06-15
+  owner: Liam O'Connor (Mobile Platform Lead)
+  tags: [mobile-banking, product, release]
+  sections:
+    - heading: Scope
+      bullets:
+        - "Redesigned home screen with spending insights."
+        - "Helix Instant payments to phone numbers (proxy lookup through NorthGate)."
+        - "Virtual card management (see PRD-CRD-001)."
+        - "In-app complaint submission with tracking."
+    - heading: Success Metrics
+      bullets:
+        - "App store rating above 4.5."
+        - "30% of transfers made through phone number proxy within six months."

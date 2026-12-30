@@ -1,0 +1,135 @@
+- doc_id: RBK-PAY-001
+  title: "Runbook - Payment Gateway Database Connection Pool Exhaustion"
+  department: payments
+  document_type: runbook
+  access_level: internal
+  created_date: 2026-02-02
+  owner: Ruwan Silva (Payments SRE Lead)
+  tags: [payment-gateway, connection-pool, database, runbook]
+  sections:
+    - heading: Symptoms
+      bullets:
+        - "Alert 'payments-db pool utilisation above 80%' or 'payment-gateway 5xx above 5%'."
+        - "Gateway logs contain 'timeout acquiring connection from pool'."
+        - "Transfer latency p95 above 3 seconds."
+    - heading: Diagnosis
+      bullets:
+        - "Check the Payments Saturation dashboard: pool utilisation per pod, PgBouncer waiting clients, database active connections against max_connections (600)."
+        - "Run the slow query report; any query over 500 ms holding connections is a likely trigger (see INC-2026-0030)."
+        - "Check whether autoscaling has added pods; more pods do not help when the database connection limit is reached."
+    - heading: Mitigation
+      bullets:
+        - "If a slow query is the trigger, engage the Core Banking or Payments DBA on-call to kill long-running sessions and fix the plan."
+        - "Enable the 'defer-non-urgent' flag to queue scheduled and bulk payments for 30 minutes, reducing load by about 35%."
+        - "Do NOT raise pool size above the value in the capacity sheet without DBA approval; it can exceed max_connections and take down the database."
+    - heading: Escalation
+      paragraphs:
+        - "If error rate is above 10% for 15 minutes declare SEV1 and page the Head of Payments Engineering. Outages longer than 60 minutes must be reported to the regulator (Incident Management Policy)."
+
+- doc_id: RBK-SEC-001
+  title: "Runbook - TLS Certificate Rotation for Partner and Internal Connections"
+  department: security
+  document_type: runbook
+  access_level: internal
+  created_date: 2026-03-20
+  owner: Security Engineering
+  tags: [tls, certificate, rotation, runbook, northgate]
+  sections:
+    - heading: When to Use
+      paragraphs:
+        - "Use for planned rotation 30 days before expiry, or as an emergency procedure when a certificate has expired and a connection is failing."
+    - heading: Planned Rotation
+      bullets:
+        - "Generate a new key pair inside the HSM; never export private keys."
+        - "Request the certificate from the correct CA: external partner CA for NorthGate and CardNet, internal service-mesh CA for service-to-service."
+        - "For NorthGate, send the new certificate to NorthGate operations at least 5 business days before activation; they must whitelist the serial number."
+        - "Deploy with overlap: both old and new certificates valid until the partner confirms the switch."
+        - "Register the certificate in the certificate management platform; deployment is blocked otherwise."
+    - heading: Emergency Procedure
+      bullets:
+        - "Declare SEV1 if a payment rail is down."
+        - "Issue a certificate with 90-day validity using the emergency CA profile (CISO approval by phone is acceptable, recorded afterwards)."
+        - "Call NorthGate's 24x7 operations line for urgent whitelisting; expect 30 to 60 minutes."
+
+- doc_id: RBK-CRD-001
+  title: "Runbook - Card Authorisation Failover to Standby Processor"
+  department: cards
+  document_type: runbook
+  access_level: confidential
+  created_date: 2026-05-20
+  owner: Mei Lin (Cards Product Manager)
+  tags: [cards, card-authorisation, failover, cardnet, runbook]
+  sections:
+    - heading: Trigger
+      paragraphs:
+        - "Use when CardNet authorisation success rate is below 90% for 10 minutes and CardNet has not confirmed recovery."
+    - heading: Steps
+      bullets:
+        - "Confirm with CardNet's incident desk that the issue is on their side."
+        - "Obtain approval from the Head of Cards or the duty manager."
+        - "Switch the routing flag 'card-auth.processor' from 'cardnet-primary' to 'cardnet-standby'."
+        - "Verify with test transactions on the five designated test cards."
+        - "Inform the contact centre that some e-commerce transactions may need 3-D Secure re-authentication."
+    - heading: Rollback
+      paragraphs:
+        - "Return to the primary processor only after CardNet confirms 30 minutes of stable operation."
+
+- doc_id: RBK-DIG-001
+  title: "Runbook - Mobile Banking Login Failures"
+  department: digital_channels
+  document_type: runbook
+  access_level: internal
+  created_date: 2026-04-15
+  owner: Liam O'Connor (Mobile Platform Lead)
+  tags: [mobile-banking, login, identity, runbook]
+  sections:
+    - heading: Checks
+      bullets:
+        - "Is the failure for all users or one app version? Check the login dashboard split by version."
+        - "Are token validation errors 'unknown kid'? Then the JWKS cache is stale; trigger a JWKS refresh across mobile-banking-api pods."
+        - "Is the identity-service healthy? Check its error rate and HSM latency."
+    - heading: Customer Communication
+      paragraphs:
+        - "If more than 10% of logins fail for 15 minutes, publish the pre-approved in-app banner and social media message through the Digital Channels duty manager."
+
+- doc_id: RBK-TEC-001
+  title: "Runbook - Disaster Recovery Site Failover"
+  department: technology
+  document_type: runbook
+  access_level: restricted
+  created_date: 2025-10-20
+  owner: Kenji Watanabe (Infrastructure Lead)
+  tags: [disaster-recovery, failover, runbook]
+  sections:
+    - heading: Authority
+      paragraphs:
+        - "Only the Crisis Management Team (CIO, CISO, COO) can invoke DR failover. The decision is recorded in the crisis log."
+    - heading: Sequence
+      bullets:
+        - "Freeze changes and stop batch jobs in the primary site."
+        - "Promote the HelixCore replica in Kandy; verify replication lag is zero or accept data loss within RPO."
+        - "Promote payments-db replica; re-point PgBouncer."
+        - "Switch DNS for channel endpoints with 60-second TTL; partner links to NorthGate and CardNet switch to the DR circuits."
+        - "Run the synthetic payment, card and login test suites before re-opening channels."
+    - heading: Contacts
+      paragraphs:
+        - "The crisis bridge number and the out-of-band contact list are stored in the sealed BCP binder held by the Crisis Management Team."
+
+- doc_id: RBK-CBS-001
+  title: "Runbook - Payments Database Primary Failover"
+  department: core_banking
+  document_type: runbook
+  access_level: confidential
+  created_date: 2025-11-25
+  owner: Tharindu Jayasinghe (Core Banking Lead)
+  tags: [database, failover, payments-db, runbook]
+  sections:
+    - heading: When to Use
+      paragraphs:
+        - "When the payments-db primary is unavailable or unhealthy for more than 2 minutes and automatic failover has not completed."
+    - heading: Steps
+      bullets:
+        - "Confirm the primary is down from two monitoring sources."
+        - "Promote the synchronous replica with the lowest replay lag using the cluster manager."
+        - "Restart PgBouncer to drop stale server connections."
+        - "Verify write traffic with the synthetic transfer test."

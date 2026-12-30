@@ -1,0 +1,152 @@
+- doc_id: ARC-PAY-001
+  title: Payments Platform Architecture
+  department: payments
+  document_type: architecture
+  access_level: confidential
+  created_date: 2025-09-15
+  owner: Daniel Okafor (Chief Architect)
+  tags: [payments, architecture, payment-gateway, instant-payments]
+  sections:
+    - heading: Context
+      paragraphs:
+        - "The payments platform processes domestic transfers, bill payments, bulk corporate payments and instant interbank payments for retail and corporate customers. Peak volume is 420 transactions per second on salary day; the average is 110."
+    - heading: Components
+      subsections:
+        - heading: Payment Gateway
+          paragraphs:
+            - "The payment-gateway is the single entry point for all payment initiation from mobile banking, internet banking and the corporate API. It validates requests, applies limits, calls fraud-scoring, reserves funds in core banking and routes the payment to the correct rail."
+            - "It runs as 6 to 16 Kubernetes pods with horizontal autoscaling on CPU. State is kept in a PostgreSQL cluster (payments-db) with one primary and two synchronous replicas. Since March 2026 PgBouncer sits between the gateway and the database in transaction pooling mode."
+        - heading: Instant Payments Hub
+          paragraphs:
+            - "The instant-payments-hub connects to the NorthGate national switch using ISO 20022 messages over mutual TLS. It must answer NorthGate within 5 seconds or the payment is rejected by the switch."
+        - heading: Fraud Scoring Integration
+          paragraphs:
+            - "Every payment is scored by the fraud-scoring service before funds are reserved. Since INC-2026-0044, payments above 10,000 LKR are declined if fraud scoring is unavailable (fail-closed); smaller payments proceed with deferred scoring."
+        - heading: Core Banking Integration
+          paragraphs:
+            - "Funds reservation and posting use the HelixCore core banking API. Calls are synchronous with a 3-second timeout."
+    - heading: Design Principles
+      bullets:
+        - "Idempotency: every payment carries a client-generated idempotency key; retries never create duplicate payments."
+        - "Never hold a database transaction open across a remote call (core banking, fraud scoring, NorthGate)."
+        - "Use circuit breakers with exponential backoff and jitter for every downstream dependency."
+        - "Size connection pools from database max_connections divided by the maximum pod count, never per pod in isolation."
+    - heading: Resilience
+      paragraphs:
+        - "The platform runs active-passive across the primary data centre in Colombo and the disaster recovery site in Kandy. Database replication to the DR site is asynchronous with a target lag below 5 seconds."
+    - heading: Known Risks
+      bullets:
+        - "Recurring connection pool exhaustion at month-end and salary-day peaks (INC-2025-0012, INC-2025-0071, INC-2026-0004, INC-2026-0030)."
+        - "Certificate lifecycle for partner and internal mTLS connections (INC-2025-0031, INC-2026-0015, INC-2026-0044)."
+        - "Single external switch dependency (NorthGate) for instant payments."
+
+- doc_id: ARC-CRD-001
+  title: Card Authorisation Architecture
+  department: cards
+  document_type: architecture
+  access_level: confidential
+  created_date: 2025-10-01
+  owner: Daniel Okafor (Chief Architect)
+  tags: [cards, architecture, card-authorisation, cardnet]
+  sections:
+    - heading: Overview
+      paragraphs:
+        - "Card transactions from point-of-sale terminals and e-commerce arrive from the card scheme to CardNet, our external processor, which calls the bank's card-auth-service to approve or decline. The service must respond within 2 seconds end to end."
+    - heading: Authorisation Flow
+      bullets:
+        - "CardNet sends an authorisation request with masked card number, amount and merchant data."
+        - "card-auth-service checks card status, limits and available balance in core banking."
+        - "fraud-scoring returns a risk score; scores above 850 are declined."
+        - "The decision is returned to CardNet and recorded for clearing."
+    - heading: Stand-in Processing
+      paragraphs:
+        - "If the bank is unreachable, CardNet can approve transactions below 5,000 LKR under stand-in rules and send them later for posting. Stand-in limits are reviewed quarterly by Cards Risk."
+    - heading: Resilience Controls
+      paragraphs:
+        - "Since May 2026 card-auth-service uses a circuit breaker towards CardNet's callback endpoint with exponential backoff and jitter (INC-2026-0022). A standby processor connection can be activated through runbook RBK-CRD-001."
+
+- doc_id: ARC-DIG-001
+  title: Mobile Banking Platform Architecture
+  department: digital_channels
+  document_type: architecture
+  access_level: internal
+  created_date: 2025-08-20
+  owner: Liam O'Connor (Mobile Platform Lead)
+  tags: [mobile-banking, architecture, identity]
+  sections:
+    - heading: Overview
+      paragraphs:
+        - "The Helix mobile app (iOS and Android) has 1.2 million monthly active users. It talks only to the mobile-banking-api through the API gateway; it never calls core systems directly."
+    - heading: Authentication
+      paragraphs:
+        - "Customers log in with device binding plus PIN or biometrics. The identity-service issues short-lived JWT access tokens (10 minutes) and refresh tokens (30 days). APIs validate tokens against the identity-service JWKS and refresh the key set when they see an unknown key id."
+    - heading: Backend for Frontend
+      paragraphs:
+        - "The mobile-banking-api is a backend-for-frontend that aggregates accounts, cards and payments into screens. It calls the payment-gateway for all payments, so payment outages surface in the app as failed transfers."
+    - heading: Release Process
+      paragraphs:
+        - "App releases are staged: 5% of users for 48 hours, then 50%, then 100%. Server-side features use feature flags."
+
+- doc_id: ARC-CBS-001
+  title: Core Banking Integration Architecture
+  department: core_banking
+  document_type: architecture
+  access_level: confidential
+  created_date: 2025-06-30
+  owner: Tharindu Jayasinghe (Core Banking Lead)
+  tags: [core-banking, architecture, integration]
+  sections:
+    - heading: Overview
+      paragraphs:
+        - "HelixCore is the bank's core banking system of record for accounts, balances, holds and postings. All channels integrate through the HelixCore Integration Layer, a set of REST APIs with rate limiting per consumer."
+    - heading: Integration Rules
+      bullets:
+        - "No consumer may read HelixCore database tables directly."
+        - "Balance enquiries must complete within 300 ms at p99; consumers must set a 3-second timeout."
+        - "Schema migrations must include query plan checks for the top 50 queries."
+    - heading: End of Day
+      paragraphs:
+        - "End-of-day batch runs from 23:30 to 01:30. During this window postings are queued and balances shown are provisional."
+
+- doc_id: ARC-TEC-001
+  title: Observability Platform Architecture
+  department: technology
+  document_type: architecture
+  access_level: internal
+  created_date: 2025-11-10
+  owner: Kenji Watanabe (Infrastructure Lead)
+  tags: [observability, monitoring, logging, alerting]
+  sections:
+    - heading: Overview
+      paragraphs:
+        - "The observability platform collects metrics, logs and traces from every production service using OpenTelemetry. Metrics are stored in Prometheus-compatible storage for 13 months, logs for 90 days in hot storage and 7 years in archive."
+    - heading: Golden Signals
+      paragraphs:
+        - "Every customer-facing service must expose latency, traffic, errors and saturation. Saturation includes connection pool utilisation, thread pool usage and queue depth; these were missing for the payment-gateway until January 2026."
+    - heading: Alerting
+      bullets:
+        - "Alerts are routed by service ownership to the on-call rota."
+        - "SLO burn-rate alerts are preferred over static thresholds."
+        - "Certificate expiry alerts at 30, 14 and 3 days come from the certificate management platform."
+
+- doc_id: ARC-SEC-001
+  title: Network Security Architecture
+  department: security
+  document_type: architecture
+  access_level: restricted
+  created_date: 2025-12-01
+  owner: Aisha Khan (CISO)
+  tags: [security, network, architecture, zero-trust]
+  sections:
+    - heading: Network Zones
+      bullets:
+        - "Internet DMZ - web application firewall, API gateway and CDN origin."
+        - "Application zone - Kubernetes clusters for channel and payment services."
+        - "Core zone - HelixCore, payments-db and the hardware security modules."
+        - "Partner zone - dedicated links to NorthGate and CardNet with mutual TLS."
+    - heading: Controls
+      paragraphs:
+        - "Traffic between zones passes through next-generation firewalls with deny-by-default rules. Service-to-service traffic inside the clusters uses mutual TLS issued by the internal service mesh CA. Administrative access to the core zone requires a privileged access workstation and just-in-time approval."
+    - heading: Monitoring
+      paragraphs:
+        - "Network flow logs and firewall events are analysed by the Security Operations Centre. Any connection attempt from the application zone to the internet that bypasses the egress proxy raises a high-priority alert."
