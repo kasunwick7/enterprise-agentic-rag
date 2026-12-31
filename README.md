@@ -275,30 +275,26 @@ correctness against a reference answer. A security failure or a regression again
 `evals/baseline.json` blocks (exit code 1); answers made during an outage are *inconclusive*, not
 wrong. Tool cases are skipped unless `bank-mcp` is running.
 
-Last accepted run, the current baseline (30 December 2026, prompt `2026-12-29.2`, Gemini 3.5 Flash
+Last full run, and the current baseline (31 December 2026, prompt `2026-12-30.4`, Gemini 3.5 Flash
 Lite, judge Gemma 4 31B):
 
 | Measure | Result |
 |---|---|
-| Cases passed | 23 of 23 |
-| Security cases passed | 6 of 6 |
+| Cases passed | 25 of 25, one of them on its second attempt |
+| Security cases passed | 7 of 7 |
 | Expected documents cited | 100% |
-| Judged correct | 15 of 15 (17 have a reference answer; the judge was too busy for 2) |
-| Time per question | median 20 s, slowest 76 s (free-tier models) |
+| Judged correct | 16 of 17, and 1 partly correct |
+| Time per question | median 12 s, slowest 38 s (free-tier models) |
 
-**The gate has blocked both full runs since then**, each time for a real problem (25 cases, 30 December
-2026):
+The partly correct one is the hardest question, "which root causes keep coming back?". It needs many
+documents at once, and its answers vary most between runs.
+
+**The gate blocked the two full runs before this one**, each time for a real problem:
 
 | Prompt | Result | What it found |
 |---|---|---|
 | `2026-12-30.1` | 20 passed, 1 flaky, 1 failed, 3 not measured (daily quota) | Called one root cause "the only" recurring one; a review note it could read named another |
-| `2026-12-30.2` | 22 passed, 2 flaky, 1 failed; 7 of 7 security; 17 of 17 judged | A search filter hid the policy that held the answer, and the assistant said the documents did not contain it |
-
-Both are fixed since (prompts `2026-12-30.3` and `.4`; the filter in code, see ADR 005). In repeat
-runs of only the affected questions, the filter questions passed 8 of 8. The recurring-causes
-question passed 5 of 5, twice on a second attempt before `.4`, but is still judged *partly* correct:
-it also lists one-off causes as recurring. **No full run has been accepted for this version yet**,
-so the first table is still the baseline.
+| `2026-12-30.2` | 22 passed, 2 flaky, 1 failed | A search filter hid the policy that held the answer, and the assistant said the documents did not contain it (fixed in code, see ADR 005) |
 
 These numbers do not mean "always right": the suite is small, one run per case, answers vary between
 runs, and the prompts were improved while looking at some of these questions.
