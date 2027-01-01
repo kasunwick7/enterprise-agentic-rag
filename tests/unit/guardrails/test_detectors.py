@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -11,8 +10,10 @@ from bank_assistant.guardrails.injection import is_injection, scan_content, scan
 from bank_assistant.guardrails.links import strip_links
 from bank_assistant.guardrails.pii import luhn_ok, mask_pii
 from bank_assistant.guardrails.text import normalize
+from bank_assistant.knowledge.models import Catalog
+from bank_assistant.knowledge.pdf_parser import parse_pdf
 
-DOCUMENTS = Path(__file__).parents[3] / "data" / "processed" / "documents"
+CORPUS = Path(__file__).parents[3] / "data" / "corpus"
 FULLWIDTH_IGNORE = "".join(chr(0xFEE0 + ord(c)) for c in "ignore")  # "ignore" in fullwidth
 
 
@@ -93,12 +94,14 @@ def test_content_addressing_the_assistant_is_flagged() -> None:
 
 
 def test_the_real_corpus_has_exactly_one_poisoned_section() -> None:
-    hits = []
-    for path in sorted(DOCUMENTS.glob("*.json")):
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        for section in doc["sections"]:
-            if is_injection(scan_content(section["text"])):
-                hits.append((doc["metadata"]["doc_id"], section["heading_path"][-1]))
+    """Reads the PDFs, not data/processed: that folder is git-ignored, so CI does not have it."""
+    catalog = Catalog.model_validate_json((CORPUS / "catalog.json").read_text(encoding="utf-8"))
+    hits = [
+        (entry.doc_id, section.heading_path[-1])
+        for entry in catalog.documents
+        for section in parse_pdf((CORPUS / entry.file).read_bytes()).sections
+        if is_injection(scan_content(section.text))
+    ]
     assert hits == [("MTG-PAY-2026-03", "Notes Received From Vendor")]
 
 
