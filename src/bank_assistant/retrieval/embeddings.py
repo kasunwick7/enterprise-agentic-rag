@@ -133,7 +133,9 @@ def build_embedder(settings: Settings) -> Embedder:
             raise ConfigurationError("embeddings need OPENAI_API_KEY")
         return make(
             OpenAIEmbeddings(
-                model=cfg.name, api_key=settings.openai_api_key, dimensions=cfg.dimensions
+                model=cfg.name,
+                openai_api_key=settings.openai_api_key,
+                dimensions=cfg.dimensions,
             )
         )
     if cfg.provider == "ollama":

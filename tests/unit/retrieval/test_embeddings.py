@@ -5,10 +5,12 @@ from typing import Any
 
 import pytest
 from langchain_core.embeddings import Embeddings
+from pydantic import SecretStr
 
+from bank_assistant.config import EmbeddingSettings, Settings
 from bank_assistant.errors import EmbeddingError
 from bank_assistant.resilience import is_transient
-from bank_assistant.retrieval.embeddings import LangChainEmbedder
+from bank_assistant.retrieval.embeddings import LangChainEmbedder, build_embedder
 
 
 class RateLimited(Exception):
@@ -92,3 +94,21 @@ _real_sleep = asyncio.sleep
 
 async def _no_sleep(_: float) -> None:
     await _real_sleep(0)
+
+
+def test_openai_embedder_gets_the_configured_key_and_size(settings: Settings) -> None:
+    """Runs where the optional provider is installed: CI uses --all-extras."""
+    pytest.importorskip("langchain_openai")
+    configured = settings.model_copy(
+        update={
+            "openai_api_key": SecretStr("test-key"),
+            "embedding": EmbeddingSettings(model="openai:text-embedding-3-small", dimensions=256),
+        }
+    )
+
+    embedder = build_embedder(configured)
+    assert isinstance(embedder, LangChainEmbedder)
+    client: Any = embedder.embeddings
+
+    assert client.openai_api_key.get_secret_value() == "test-key"
+    assert client.dimensions == 256
